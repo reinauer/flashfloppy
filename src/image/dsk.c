@@ -69,7 +69,9 @@ static struct tib *tib_p(struct image *im)
     return (struct tib *)((char *)rd->p + 256);
 }
 
-static bool_t dsk_open(struct image *im)
+static const struct image_handler dsk_image_handler;
+
+const struct image_handler *dsk_open(struct image *im)
 {
     struct dib *dib = dib_p(im);
 
@@ -87,13 +89,13 @@ static bool_t dsk_open(struct image *im)
         /* extended DSK */
         im->dsk.extended = 1;
     } else {
-        return FALSE;
+        return NULL;
     }
 
     /* Sanity check the disk parameters. */
     if ((dib->nr_sides == 0) || (dib->nr_sides > 2)
         || (dib->nr_tracks * dib->nr_sides > 200)) {
-        return FALSE;
+        return NULL;
     }
 
     im->nr_cyls = dib->nr_tracks;
@@ -108,7 +110,7 @@ static bool_t dsk_open(struct image *im)
     volume_cache_init(im->bufs.write_data.p + 512 + CHUNK_SIZE,
                       im->bufs.write_data.p + im->bufs.write_data.len);
 
-    return TRUE;
+    return &dsk_image_handler;
 }
 
 static void dsk_seek_track(
@@ -196,8 +198,12 @@ static uint32_t calc_start_pos(struct image *im)
     uint32_t decode_off;
     unsigned int i;
 
-    /* Calculate start position within the track. */
-    im->dsk.crc = 0xffff;
+    /* Best-effort initialisation of data CRC in case we start within a
+     * sector's first data chunk. If we start within a subsequent chunk, or
+     * within the data CRC field itself, or if the data mark is abnormal, then
+     * we are resigned to getting the data CRC (harmlessly) wrong. */
+    im->dsk.crc = MFM_DAM_CRC;
+
     im->dsk.trk_pos = im->dsk.rd_sec_pos = im->dsk.decode_data_pos = 0;
     decode_off = im->cur_bc / 16;
     if (decode_off < im->dsk.idx_sz) {
@@ -569,7 +575,7 @@ static bool_t dsk_write_track(struct image *im)
 
                 if (!im->dsk.decode_data_pos) {
                     crc = MFM_DAM_CRC;
-                    log("Write %d[%02x]/%u...",
+                    log("Write %u[%02x]/%u...",
                             sec_nr, tib->sib[sec_nr].r, tib->nr_secs);
                     F_lseek(&im->fp, off);
                 }
@@ -596,7 +602,7 @@ static bool_t dsk_write_track(struct image *im)
             c += 2;
             crc = crc16_ccitt(wrbuf, 2, crc);
             if (crc != 0) {
-                log("Bad CRC: %04x, %d[%02x]\n",
+                log("Bad CRC: %04x, %u[%02x]\n",
                     crc, sec_nr, tib->sib[sec_nr].r);
             }
 
@@ -612,8 +618,7 @@ static bool_t dsk_write_track(struct image *im)
     return flush;
 }
 
-const struct image_handler dsk_image_handler = {
-    .open = dsk_open,
+static const struct image_handler dsk_image_handler = {
     .setup_track = dsk_setup_track,
     .read_track = dsk_read_track,
     .rdata_flux = bc_rdata_flux,

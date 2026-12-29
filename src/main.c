@@ -26,6 +26,7 @@ struct native_dirent {
     uint32_t dir_sect;
     uint16_t dir_off;
     uint8_t attr;
+    uint8_t base_len; /* length of name up to the dot of its extension */
     char name[0];
 };
 
@@ -49,6 +50,7 @@ static struct {
     uint8_t hxc_mode:1;
     uint8_t ejected:1;
     uint8_t ima_ej_flag:1; /* "\\EJ" flag in IMAGE_A.CFG? */
+    uint8_t slot_show_ext:1; /* image's extension shown with its name */
     /* FF.CFG values which override HXCSDFE.CFG. */
     uint8_t ffcfg_has_step_volume:1;
     uint8_t ffcfg_has_display_off_secs:1;
@@ -141,6 +143,16 @@ static bool_t slot_type(const char *str)
     return !strcmp(cfg.slot.type, str);
 }
 
+/* The slot name as the display shows it: with the file extension when
+ * show-filename-ext asks for it, see update_slot_show_ext(). */
+static char disp_name[sizeof(cfg.slot.name) + sizeof(cfg.slot.type) + 1];
+static void update_disp_name(void)
+{
+    snprintf(disp_name, sizeof(disp_name), "%s%s%s", cfg.slot.name,
+             cfg.slot_show_ext ? "." : "",
+             cfg.slot_show_ext ? cfg.slot.type : "");
+}
+
 #define wp_column ((lcd_columns > 16) ? 8 : 7)
 
 /* Scroll long filename. */
@@ -151,10 +163,11 @@ static struct {
 static void lcd_scroll_init(uint16_t pause, uint16_t rate)
 {
     int diff = lcd_scroll.off - lcd_scroll.end;
+    update_disp_name();
     lcd_scroll.pause = pause;
     lcd_scroll.rate = rate;
     lcd_scroll.end = max_t(
-        int, strnlen(cfg.slot.name, sizeof(cfg.slot.name)) - lcd_columns, 0);
+        int, strnlen(disp_name, sizeof(disp_name)) - lcd_columns, 0);
     if (lcd_scroll.end && !lcd_scroll.pause)
         lcd_scroll.end += lcd_columns;
     if (lcd_scroll.off > lcd_scroll.end)
@@ -179,7 +192,7 @@ static void lcd_scroll_name(void)
     if (lcd_scroll.pause != 0) {
         if (++lcd_scroll.off > lcd_scroll.end)
             lcd_scroll.off = 0;
-        snprintf(msg, sizeof(msg), "%s", cfg.slot.name + lcd_scroll.off);
+        snprintf(msg, sizeof(msg), "%s", disp_name + lcd_scroll.off);
         if ((lcd_scroll.off == 0)
             || (lcd_scroll.off == lcd_scroll.end))
             lcd_scroll.ticks = time_ms(lcd_scroll.pause);
@@ -188,12 +201,12 @@ static void lcd_scroll_name(void)
         lcd_scroll.off++;
         if (lcd_scroll.off <= lcd_scroll.end) {
             snprintf(msg, sizeof(msg), "%s%*s%s",
-                     cfg.slot.name + lcd_scroll.off,
-                     scroll_gap, "", cfg.slot.name);
+                     disp_name + lcd_scroll.off,
+                     scroll_gap, "", disp_name);
         } else {
             snprintf(msg, sizeof(msg), "%*s%s",
                      scroll_gap - (lcd_scroll.off - lcd_scroll.end), "",
-                     cfg.slot.name);
+                     disp_name);
             if ((lcd_scroll.off - lcd_scroll.end) == scroll_gap)
                 lcd_scroll.off = 0;
         }
@@ -208,6 +221,7 @@ static void display_write_slot(bool_t nav_mode)
     char msg[lcd_columns+1], typename[4] = "";
     unsigned int i;
 
+    update_disp_name();
     if (display_type != DT_LCD_OLED) {
         if (display_type == DT_LED_7SEG)
             led_7seg_write_decimal(cfg.slot_nr);
@@ -217,7 +231,7 @@ static void display_write_slot(bool_t nav_mode)
     if (nav_mode && !cfg_scroll_reset) {
         lcd_scroll_init(0, ff_cfg.nav_scroll_rate);
         if (lcd_scroll.end == 0) {
-            snprintf(msg, sizeof(msg), "%s", cfg.slot.name);
+            snprintf(msg, sizeof(msg), "%s", disp_name);
             lcd_write(0, 0, -1, msg);
         } else {
             lcd_scroll.off--;
@@ -225,20 +239,22 @@ static void display_write_slot(bool_t nav_mode)
             lcd_scroll_name();
         }
     } else {
-        snprintf(msg, sizeof(msg), "%s", cfg.slot.name);
+        snprintf(msg, sizeof(msg), "%s", disp_name);
         lcd_write(0, 0, -1, msg);
     }
 
     if (slot_type("v9t9")) {
         snprintf(typename, sizeof(typename), "T99");
     } else if (!(cfg.slot.attributes & AM_DIR)) {
-        for (type = &image_type[0]; type->handler != NULL; type++)
-            if (slot_type(type->ext))
+        char ext[8];
+        filename_extension(cfg.slot.name, ext, sizeof(ext));
+        for (type = &image_type[0]; type->open != NULL; type++)
+            if (image_type_is(type, ext)
+                || image_type_is(type, cfg.slot.type))
                 break;
-        if (type->handler != NULL) {
-            snprintf(typename, sizeof(typename), "%s", type->ext);
-            for (i = 0; i < sizeof(typename); i++)
-                typename[i] = toupper(typename[i]);
+        if (type->open != NULL) {
+            for (i = 0; i < sizeof(typename) - 1; i++)
+                typename[i] = toupper(type->ext[i]);
         }
     }
 
@@ -269,9 +285,6 @@ static void lcd_write_track_info(bool_t force)
         return;
 
     floppy_get_track(&ti);
-
-    if (lcd_columns <= 16)
-        ti.cyl = min_t(uint8_t, ti.cyl, 99);
     ASSERT(ti.side <= 1);
 
     if (force || (ti.cyl != lcd_ti.cyl)
@@ -334,8 +347,8 @@ static void led_7seg_update_track(bool_t force)
             display_write_slot(FALSE);
         showing_track = FALSE;
         active_countdown = 0;
-        if (display_state == LED_TRACK)
-            display_state = LED_TRACK_QUIESCENT;
+        /* Atomic: Avoids racing a button press that changes the state. */
+        cmpxchg(&display_state, LED_TRACK, LED_TRACK_QUIESCENT);
         return;
     }
 
@@ -638,7 +651,8 @@ static void slot_from_short_slot(
     slot->attributes = short_slot->attributes;
     slot->firstCluster = short_slot->firstCluster;
     slot->size = short_slot->size;
-    slot->dir_sect = slot->dir_ptr = 0;
+    slot->dir_ptr = NULL;
+    slot->dir_sect = 0;
 }
 
 static void fatfs_to_short_slot(
@@ -671,7 +685,7 @@ void fatfs_from_slot(FIL *file, const struct slot *slot, BYTE mode)
     file->obj.objsize = slot->size;
     file->flag = mode;
     file->dir_sect = slot->dir_sect;
-    file->dir_ptr = (void *)slot->dir_ptr;
+    file->dir_ptr = slot->dir_ptr;
 }
 
 static void fatfs_to_slot(struct slot *slot, FIL *file, const char *name)
@@ -683,7 +697,7 @@ static void fatfs_to_slot(struct slot *slot, FIL *file, const char *name)
     slot->firstCluster = file->obj.sclust;
     slot->size = file->obj.objsize;
     slot->dir_sect = file->dir_sect;
-    slot->dir_ptr = (uint32_t)file->dir_ptr;
+    slot->dir_ptr = file->dir_ptr;
     snprintf(slot->name, sizeof(slot->name), "%s", name);
     if ((dot = strrchr(slot->name, '.')) != NULL) {
         snprintf(slot->type, sizeof(slot->type), "%s", dot+1);
@@ -761,6 +775,22 @@ int strcmp_lower(const char *s1, const char *s2)
     return 0;
 }
 
+/* Compares the names of two entries up to the dots of their extensions,
+ * letter case aside. */
+static int native_base_cmp(const struct native_dirent *da,
+                           const struct native_dirent *db)
+{
+    unsigned int i;
+    int diff;
+
+    for (i = 0; (i < da->base_len) && (i < db->base_len); i++)
+        if ((diff = __tolower(da->name[i]) - __tolower(db->name[i])) != 0)
+            return diff;
+    return da->base_len - db->base_len;
+}
+
+/* Sorts by base name, then by extension: "GAME.DSK" before "GAME 2.DSK",
+ * which a comparison of whole names would reverse. */
 static int native_dir_cmp(const void *a, const void *b)
 {
     const struct native_dirent *da = a;
@@ -773,7 +803,8 @@ static int native_dir_cmp(const void *a, const void *b)
             return (da->attr & AM_DIR) ? 1 : -1;
         }
     }
-    return strcmp_lower(da->name, db->name);
+    return native_base_cmp(da, db)
+        ?: strcmp_lower(da->name + da->base_len, db->name + db->base_len);
 }
 
 /* Returns -1 if not read & sorted. */
@@ -783,6 +814,7 @@ static int native_read_and_sort_dir(void)
     struct native_dirent *ent = arena_alloc(0);
     char *start = arena_alloc(0);
     char *end = start + arena_avail();
+    char *dot;
     int nr;
 
     if (ff_cfg.folder_sort == SORT_never)
@@ -802,8 +834,11 @@ static int native_read_and_sort_dir(void)
         ent->dir_off = fs->fp.dir_ptr - fatfs.win;
         ent->attr = fs->fp.fattrib;
         strcpy(ent->name, fs->fp.fname);
+        /* A folder's name has no extension. */
+        dot = (ent->attr & AM_DIR) ? NULL : strrchr(ent->name, '.');
+        ent->base_len = dot ? dot - ent->name : strlen(ent->name);
         ent = (struct native_dirent *)(
-            ((uint32_t)ent + sizeof(*ent) + strlen(ent->name) + 1 + 3) & ~3);
+            ((uintptr_t)ent + sizeof(*ent) + strlen(ent->name) + 1 + 3) & ~3);
     }
 
     if (ff_cfg.folder_sort == SORT_always)
@@ -819,6 +854,7 @@ complete:
     qsort_p(p_ent, nr, native_dir_cmp);
 
     F_closedir(&fs->dp);
+    image_log_hidden();
 
     volume_cache_init(ent, p_ent);
     cfg.sorted = p_ent;
@@ -939,7 +975,18 @@ static uint16_t parse_display_order(const char *p)
     return order;
 }
 
-static void read_ff_cfg(void)
+/* Ends the item that starts at @p at the next @sep, or at the end of the
+ * list, and returns the start of the next item. */
+static char *next_item(char *p, char sep)
+{
+    while (*p && (*p != sep))
+        p++;
+    if (*p)
+        *p++ = '\0';
+    return p;
+}
+
+static bool_t read_ff_cfg(struct ff_cfg *new)
 {
     enum {
 #define x(n,o,v) FFCFG_##o,
@@ -948,17 +995,19 @@ static void read_ff_cfg(void)
         FFCFG_nr
     };
 
-    const static struct opt ff_cfg_opts[FFCFG_nr+1] = {
-#define x(n,o,v) [FFCFG_##o] = { #n },
+    const static char ff_cfg_opts[] =
+#define x(n,o,v) #n "\0"
 #include "ff_cfg_defaults.h"
 #undef x
-    };
+        ;
 
     FRESULT fr;
     int option;
+    bool_t yes;
     struct opts opts = {
         .file = &fs->file,
         .opts = ff_cfg_opts,
+        .nr = FFCFG_nr,
         .arg = fs->buf,
         .argmax = sizeof(fs->buf)-1
     };
@@ -966,96 +1015,91 @@ static void read_ff_cfg(void)
     fatfs.cdir = cfg.cfg_cdir;
     fr = F_try_open(&fs->file, "FF.CFG", FA_READ);
     if (fr)
-        return;
+        return FALSE;
+
+    *new = dfl_ff_cfg;
 
     while ((option = get_next_opt(&opts)) != -1) {
+
+        /* One comparison for all yes/no options, results in shorter code. */
+        yes = !strcmp(opts.arg, "yes");
 
         switch (option) {
 
             /* DRIVE EMULATION */
 
-        case FFCFG_interface:
-            ff_cfg.interface =
-                !strcmp(opts.arg, "shugart") ? FINTF_SHUGART
-                : !strcmp(opts.arg, "ibmpc") ? FINTF_IBMPC
-                : !strcmp(opts.arg, "ibmpc-hdout") ? FINTF_IBMPC_HDOUT
-                : !strcmp(opts.arg, "jppc") ? FINTF_JPPC
-                : !strcmp(opts.arg, "jppc-hdout") ? FINTF_JPPC_HDOUT
-                : !strcmp(opts.arg, "akai-s950") ? FINTF_JPPC_HDOUT
-                : !strcmp(opts.arg, "amiga") ? FINTF_AMIGA
-                : FINTF_JC;
+        case FFCFG_interface: {
+            const static uint8_t v[] = {
+                FINTF_SHUGART, FINTF_IBMPC, FINTF_IBMPC_HDOUT, FINTF_JPPC,
+                FINTF_JPPC_HDOUT, FINTF_JPPC_HDOUT, FINTF_AMIGA, FINTF_JC };
+            new->interface = v[word_index(
+                opts.arg, "shugart\0ibmpc\0ibmpc-hdout\0jppc\0jppc-hdout\0"
+                "akai-s950\0amiga\0")];
             break;
+        }
 
-        case FFCFG_host:
-            ff_cfg.host =
-                !strcmp(opts.arg, "acorn") ? HOST_acorn
-                : !strcmp(opts.arg, "akai") ? HOST_akai
-                : !strcmp(opts.arg, "casio") ? HOST_casio
-                : !strcmp(opts.arg, "dec") ? HOST_dec
-                : !strcmp(opts.arg, "ensoniq") ? HOST_ensoniq
-                : !strcmp(opts.arg, "fluke") ? HOST_fluke
-                : !strcmp(opts.arg, "gem") ? HOST_gem
-                : !strcmp(opts.arg, "ibm-3174") ? HOST_ibm_3174
-                : !strcmp(opts.arg, "memotech") ? HOST_memotech
-                : !strcmp(opts.arg, "msx") ? HOST_msx
-                : !strcmp(opts.arg, "nascom") ? HOST_nascom
-                : !strcmp(opts.arg, "pc98") ? HOST_pc98
-                : !strcmp(opts.arg, "pc-dos") ? HOST_pc_dos
-                : !strcmp(opts.arg, "tandy-coco") ? HOST_tandy_coco
-                : !strcmp(opts.arg, "ti99") ? HOST_ti99
-                : !strcmp(opts.arg, "uknc") ? HOST_uknc
-                : HOST_unspecified;
+        case FFCFG_host: {
+            const static uint8_t v[] = {
+                HOST_acorn, HOST_akai, HOST_casio, HOST_dec, HOST_ensoniq,
+                HOST_fluke, HOST_gem, HOST_ibm_3174, HOST_memotech, HOST_msx,
+                HOST_nascom, HOST_pc98, HOST_pc_dos, HOST_tandy_coco,
+                HOST_ti99, HOST_uknc, HOST_unspecified };
+            new->host = v[word_index(
+                opts.arg, "acorn\0akai\0casio\0dec\0ensoniq\0fluke\0gem\0"
+                "ibm-3174\0memotech\0msx\0nascom\0pc98\0pc-dos\0"
+                "tandy-coco\0ti99\0uknc\0")];
             break;
+        }
 
         case FFCFG_pin02:
-            ff_cfg.pin02 = parse_pin_str(opts.arg);
+            new->pin02 = parse_pin_str(opts.arg);
             break;
 
         case FFCFG_pin34:
-            ff_cfg.pin34 = parse_pin_str(opts.arg);
+            new->pin34 = parse_pin_str(opts.arg);
             break;
 
         case FFCFG_write_protect:
-            ff_cfg.write_protect = !strcmp(opts.arg, "yes");
+            new->write_protect = yes;
             break;
 
         case FFCFG_max_cyl:
-            ff_cfg.max_cyl = strtol(opts.arg, NULL, 10);
+            new->max_cyl = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_side_select_glitch_filter:
-            ff_cfg.side_select_glitch_filter = strtol(opts.arg, NULL, 10);
+            new->side_select_glitch_filter = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_track_change:
-            ff_cfg.track_change =
+            new->track_change =
                 !strcmp(opts.arg, "realtime") ? TRKCHG_realtime
                 : TRKCHG_instant;
             break;
 
-        case FFCFG_write_drain:
-            ff_cfg.write_drain =
-                !strcmp(opts.arg, "realtime") ? WDRAIN_realtime
-                : !strcmp(opts.arg, "eot") ? WDRAIN_eot
-                : WDRAIN_instant;
+        case FFCFG_write_drain: {
+            const static uint8_t v[] = {
+                WDRAIN_realtime, WDRAIN_eot, WDRAIN_instant };
+            new->write_drain = v[word_index(opts.arg, "realtime\0eot\0")];
             break;
+        }
 
         case FFCFG_index_suppression:
-            ff_cfg.index_suppression = !strcmp(opts.arg, "yes");
+            new->index_suppression = yes;
             break;
 
         case FFCFG_head_settle_ms:
-            ff_cfg.head_settle_ms = strtol(opts.arg, NULL, 10);
+            new->head_settle_ms = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_motor_delay:
-            ff_cfg.motor_delay =
+            new->motor_delay =
                 !strcmp(opts.arg, "ignore") ? MOTOR_ignore
                 : (strtol(opts.arg, NULL, 10) + 9) / 10;
             break;
 
         case FFCFG_chgrst:
-            ff_cfg.chgrst =
+            new->chgrst =
                 !strncmp(opts.arg, "delay-", 6)
                   ? CHGRST_delay(strtol(opts.arg+6, NULL, 10))
                 : !strcmp(opts.arg, "pa14") ? CHGRST_pa14
@@ -1065,72 +1109,68 @@ static void read_ff_cfg(void)
             /* STARTUP / INITIALISATION */
 
         case FFCFG_ejected_on_startup:
-            ff_cfg.ejected_on_startup = !strcmp(opts.arg, "yes");
+            new->ejected_on_startup = yes;
             break;
 
-        case FFCFG_image_on_startup:
-            ff_cfg.image_on_startup =
-                !strcmp(opts.arg, "static") ? IMGS_static
-                : !strcmp(opts.arg, "last") ? IMGS_last : IMGS_init;
+        case FFCFG_image_on_startup: {
+            const static uint8_t v[] = { IMGS_static, IMGS_last, IMGS_init };
+            new->image_on_startup = v[word_index(
+                    opts.arg, "static\0last\0")];
             break;
+        }
 
         case FFCFG_display_probe_ms:
-            ff_cfg.display_probe_ms = strtol(opts.arg, NULL, 10);
+            new->display_probe_ms = strtol(opts.arg, NULL, 10);
             break;
 
             /* IMAGE NAVIGATION */
 
         case FFCFG_autoselect_file_secs:
-            ff_cfg.autoselect_file_secs = strtol(opts.arg, NULL, 10);
+            new->autoselect_file_secs = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_autoselect_folder_secs:
-            ff_cfg.autoselect_folder_secs = strtol(opts.arg, NULL, 10);
+            new->autoselect_folder_secs = strtol(opts.arg, NULL, 10);
             break;
 
-        case FFCFG_folder_sort:
-            ff_cfg.folder_sort =
-                !strcmp(opts.arg, "never") ? SORT_never
-                : !strcmp(opts.arg, "small") ? SORT_small
-                : SORT_always;
+        case FFCFG_folder_sort: {
+            const static uint8_t v[] = { SORT_never, SORT_small, SORT_always };
+            new->folder_sort = v[word_index(opts.arg, "never\0small\0")];
             break;
+        }
 
-        case FFCFG_sort_priority:
-            ff_cfg.sort_priority =
-                !strcmp(opts.arg, "none") ? SORTPRI_none
-                : !strcmp(opts.arg, "files") ? SORTPRI_files
-                : SORTPRI_folders;
+        case FFCFG_sort_priority: {
+            const static uint8_t v[] = {
+                SORTPRI_none, SORTPRI_files, SORTPRI_folders };
+            new->sort_priority = v[word_index(opts.arg, "none\0files\0")];
             break;
+        }
 
-        case FFCFG_nav_mode:
-            ff_cfg.nav_mode =
-                !strcmp(opts.arg, "native") ? NAVMODE_native
-                : !strcmp(opts.arg, "indexed") ? NAVMODE_indexed
-                : NAVMODE_default;
+        case FFCFG_nav_mode: {
+            const static uint8_t v[] = {
+                NAVMODE_native, NAVMODE_indexed, NAVMODE_default };
+            new->nav_mode = v[word_index(opts.arg, "native\0indexed\0")];
             break;
+        }
 
         case FFCFG_nav_loop:
-            ff_cfg.nav_loop = !strcmp(opts.arg, "yes");
+            new->nav_loop = yes;
             break;
 
         case FFCFG_twobutton_action: {
             char *p, *q;
-            ff_cfg.twobutton_action = TWOBUTTON_zero;
+            new->twobutton_action = TWOBUTTON_zero;
             for (p = opts.arg; *p != '\0'; p = q) {
-                for (q = p; *q && *q != ','; q++)
-                    continue;
-                if (*q == ',')
-                    *q++ = '\0';
+                q = next_item(p, ',');
                 if (!strcmp(p, "reverse")) {
-                    ff_cfg.twobutton_action |= TWOBUTTON_reverse;
+                    new->twobutton_action |= TWOBUTTON_reverse;
                 } else {
-                    ff_cfg.twobutton_action &= TWOBUTTON_reverse;
-                    ff_cfg.twobutton_action |=
-                        !strcmp(p, "rotary") ? TWOBUTTON_rotary
-                        : !strcmp(p, "rotary-fast") ? TWOBUTTON_rotary_fast
-                        : !strcmp(p, "eject") ? TWOBUTTON_eject
-                        : !strcmp(p, "htu") ? TWOBUTTON_htu
-                        : TWOBUTTON_zero;
+                    const static uint8_t v[] = {
+                        TWOBUTTON_rotary, TWOBUTTON_rotary_fast,
+                        TWOBUTTON_eject, TWOBUTTON_htu, TWOBUTTON_zero };
+                    new->twobutton_action &= TWOBUTTON_reverse;
+                    new->twobutton_action |= v[word_index(
+                        p, "rotary\0rotary-fast\0eject\0htu\0")];
                 }
             }
             break;
@@ -1138,35 +1178,30 @@ static void read_ff_cfg(void)
 
         case FFCFG_rotary: {
             char *p, *q;
-            ff_cfg.rotary = ROT_full;
+            new->rotary = ROT_full;
             for (p = opts.arg; *p != '\0'; p = q) {
-                for (q = p; *q && *q != ','; q++)
-                    continue;
-                if (*q == ',')
-                    *q++ = '\0';
+                q = next_item(p, ',');
                 if (!strcmp(p, "reverse")) {
-                    ff_cfg.rotary |= ROT_reverse;
+                    new->rotary |= ROT_reverse;
                 } else if (!strcmp(p, "v2")) {
-                    ff_cfg.rotary |= ROT_v2;
+                    new->rotary |= ROT_v2;
                 } else {
-                    ff_cfg.rotary &= ~ROT_typemask;
-                    ff_cfg.rotary |=
-                        !strcmp(p, "quarter") ? ROT_quarter
-                        : !strcmp(p, "half") ? ROT_half
-                        : !strcmp(p, "trackball") ? ROT_trackball
-                        : !strcmp(p, "buttons") ? ROT_buttons
-                        : !strcmp(p, "none") ? ROT_none
-                        : ROT_full;
+                    const static uint8_t v[] = {
+                        ROT_quarter, ROT_half, ROT_trackball, ROT_buttons,
+                        ROT_none, ROT_full };
+                    new->rotary &= ~ROT_typemask;
+                    new->rotary |= v[word_index(
+                        p, "quarter\0half\0trackball\0buttons\0none\0")];
                 }
             }
             break;
         }
 
         case FFCFG_indexed_prefix:
-            memset(ff_cfg.indexed_prefix, 0,
-                   sizeof(ff_cfg.indexed_prefix));
-            snprintf(ff_cfg.indexed_prefix,
-                     sizeof(ff_cfg.indexed_prefix),
+            memset(new->indexed_prefix, 0,
+                   sizeof(new->indexed_prefix));
+            snprintf(new->indexed_prefix,
+                     sizeof(new->indexed_prefix),
                      "%s", opts.arg);
             break;
 
@@ -1174,42 +1209,39 @@ static void read_ff_cfg(void)
 
         case FFCFG_display_type: {
             char *p, *q, *r;
-            ff_cfg.display_type = DISPLAY_auto;
+            new->display_type = DISPLAY_auto;
             for (p = opts.arg; *p != '\0'; p = q) {
-                for (q = p; *q && *q != '-'; q++)
-                    continue;
-                if (*q == '-')
-                    *q++ = '\0';
+                q = next_item(p, '-');
                 if (!strcmp(p, "lcd")) {
-                    ff_cfg.display_type = DISPLAY_lcd;
+                    new->display_type = DISPLAY_lcd;
                 } else if (!strcmp(p, "oled")) {
-                    ff_cfg.display_type = DISPLAY_oled;
+                    new->display_type = DISPLAY_oled;
                 } else if ((r = strchr(p, 'x')) != NULL) {
                     unsigned int w, h;
                     *r++ = '\0';
                     w = strtol(p, NULL, 10);
                     h = strtol(r, NULL, 10);
-                    if (ff_cfg.display_type & DISPLAY_oled) {
+                    if (new->display_type & DISPLAY_oled) {
                         if (h == 64)
-                            ff_cfg.display_type |= DISPLAY_oled_64;
-                    } else if (ff_cfg.display_type & DISPLAY_lcd) {
-                        ff_cfg.display_type |= DISPLAY_lcd_columns(w);
-                        ff_cfg.display_type |= DISPLAY_lcd_rows(h);
+                            new->display_type |= DISPLAY_oled_64;
+                    } else if (new->display_type & DISPLAY_lcd) {
+                        new->display_type |= DISPLAY_lcd_columns(w);
+                        new->display_type |= DISPLAY_lcd_rows(h);
                     }
-                } else if (ff_cfg.display_type & DISPLAY_oled) {
+                } else if (new->display_type & DISPLAY_oled) {
                     if (!strcmp(p, "rotate")) {
-                        ff_cfg.display_type |= DISPLAY_rotate;
+                        new->display_type |= DISPLAY_rotate;
                     } else if (!strncmp(p, "narrow", 6)) {
-                        ff_cfg.display_type |=
+                        new->display_type |=
                             (p[6] == 'e') ? DISPLAY_narrower : DISPLAY_narrow;
                     } else if (!strcmp(p, "inverse")) {
-                        ff_cfg.display_type |= DISPLAY_inverse;
+                        new->display_type |= DISPLAY_inverse;
                     } else if (!strcmp(p, "ztech")) {
-                        ff_cfg.display_type |= DISPLAY_ztech;
+                        new->display_type |= DISPLAY_ztech;
                     } else if (!strcmp(p, "slow")) {
-                        ff_cfg.display_type |= DISPLAY_slow;
+                        new->display_type |= DISPLAY_slow;
                     } else if (!strcmp(p, "hflip")) {
-                        ff_cfg.display_type |= DISPLAY_hflip;
+                        new->display_type |= DISPLAY_hflip;
                     }
                 }
             }
@@ -1217,56 +1249,73 @@ static void read_ff_cfg(void)
         }
 
         case FFCFG_oled_font:
-            ff_cfg.oled_font =
+            new->oled_font =
                 !strcmp(opts.arg, "6x13") ? FONT_6x13
                 : FONT_8x16;
             break;
 
         case FFCFG_oled_contrast:
-            ff_cfg.oled_contrast = strtol(opts.arg, NULL, 10);
+            new->oled_contrast = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_display_order:
-            ff_cfg.display_order = parse_display_order(opts.arg);
+            new->display_order = parse_display_order(opts.arg);
             break;
 
         case FFCFG_osd_display_order:
-            ff_cfg.osd_display_order = parse_display_order(opts.arg);
+            new->osd_display_order = parse_display_order(opts.arg);
             break;
 
         case FFCFG_osd_columns:
-            ff_cfg.osd_columns = strtol(opts.arg, NULL, 10);
+            new->osd_columns = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_display_off_secs:
-            ff_cfg.display_off_secs = strtol(opts.arg, NULL, 10);
+            new->display_off_secs = strtol(opts.arg, NULL, 10);
             cfg.ffcfg_has_display_off_secs = TRUE;
             break;
 
-        case FFCFG_display_on_activity:
-            ff_cfg.display_on_activity =
-                !strcmp(opts.arg, "no") ? DISPON_no
-                : !strcmp(opts.arg, "sel") ? DISPON_sel
-                : DISPON_yes;
+        case FFCFG_display_on_activity: {
+            const static uint8_t v[] = { DISPON_no, DISPON_sel, DISPON_yes };
+            new->display_on_activity = v[word_index(
+                    opts.arg, "no\0sel\0")];
+            break;
+        }
+
+        case FFCFG_show_filename_ext:
+            new->show_filename_ext =
+                yes ? SHOWEXT_yes
+                : !strcmp(opts.arg, "auto") ? SHOWEXT_auto
+                : SHOWEXT_no;
             break;
 
         case FFCFG_display_scroll_rate:
-            ff_cfg.display_scroll_rate = strtol(opts.arg, NULL, 10);
-            if (ff_cfg.display_scroll_rate < 100)
-                ff_cfg.display_scroll_rate = 100;
+            new->display_scroll_rate = strtol(opts.arg, NULL, 10);
+            if (new->display_scroll_rate < 100)
+                new->display_scroll_rate = 100;
             cfg.ffcfg_has_display_scroll_rate = TRUE;
             break;
 
         case FFCFG_display_scroll_pause:
-            ff_cfg.display_scroll_pause = strtol(opts.arg, NULL, 10);
+            new->display_scroll_pause = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_nav_scroll_rate:
-            ff_cfg.nav_scroll_rate = strtol(opts.arg, NULL, 10);
+            new->nav_scroll_rate = strtol(opts.arg, NULL, 10);
             break;
 
         case FFCFG_nav_scroll_pause:
-            ff_cfg.nav_scroll_pause = strtol(opts.arg, NULL, 10);
+            new->nav_scroll_pause = strtol(opts.arg, NULL, 10);
+            break;
+
+            /* HFE OVERRIDES */
+
+        case FFCFG_hfe_step:
+            new->hfe_step = strtol(opts.arg, NULL, 10);
+            break;
+
+        case FFCFG_hfe_rpm:
+            new->hfe_rpm = strtol(opts.arg, NULL, 10);
             break;
 
             /* MISCELLANEOUS */
@@ -1275,24 +1324,21 @@ static void read_ff_cfg(void)
             int volume = strtol(opts.arg, NULL, 10);
             if (volume <= 0) volume = 0;
             if (volume >= 20) volume = 20;
-            ff_cfg.step_volume = volume;
+            new->step_volume = volume;
             cfg.ffcfg_has_step_volume = TRUE;
             break;
         }
 
         case FFCFG_notify_volume: {
             char *p, *q;
-            ff_cfg.notify_volume = 0;
+            new->notify_volume = 0;
             for (p = opts.arg; *p != '\0'; p = q) {
-                for (q = p; *q && *q != ','; q++)
-                    continue;
-                if (*q == ',')
-                    *q++ = '\0';
+                q = next_item(p, ',');
                 if (!strcmp(p, "slotnr")) {
-                    ff_cfg.notify_volume |= NOTIFY_slotnr;
+                    new->notify_volume |= NOTIFY_slotnr;
                 } else {
-                    ff_cfg.notify_volume &= ~NOTIFY_volume_mask;
-                    ff_cfg.notify_volume |= strtol(p, NULL, 10)
+                    new->notify_volume &= ~NOTIFY_volume_mask;
+                    new->notify_volume |= strtol(p, NULL, 10)
                         & NOTIFY_volume_mask;
                 }
             }
@@ -1300,15 +1346,15 @@ static void read_ff_cfg(void)
         }
 
         case FFCFG_da_report_version:
-            memset(ff_cfg.da_report_version, 0,
-                   sizeof(ff_cfg.da_report_version));
-            snprintf(ff_cfg.da_report_version,
-                     sizeof(ff_cfg.da_report_version),
+            memset(new->da_report_version, 0,
+                   sizeof(new->da_report_version));
+            snprintf(new->da_report_version,
+                     sizeof(new->da_report_version),
                      "%s", opts.arg);
             break;
 
         case FFCFG_extend_image:
-            ff_cfg.extend_image = !strcmp(opts.arg, "yes");
+            new->extend_image = yes;
             break;
 
         }
@@ -1316,14 +1362,15 @@ static void read_ff_cfg(void)
 
     F_close(&fs->file);
 
-    flash_ff_cfg_update(fs->buf);
+    return TRUE;
 }
 
-static void process_ff_cfg_opts(const struct ff_cfg *old)
+static void process_ff_cfg_opts(
+    const struct ff_cfg *old, const struct ff_cfg *new)
 {
     /* chgrst, motor-delay: Reset EXTI handlers. */
-    if ((ff_cfg.motor_delay != old->motor_delay)
-        || (ff_cfg.chgrst != old->chgrst)) {
+    if ((new->motor_delay != old->motor_delay)
+        || (new->chgrst != old->chgrst)) {
         exti->imr &= ~motor_chgrst_exti_mask;
         motor_chgrst_exti_mask = 0;
     }
@@ -1334,33 +1381,49 @@ static void process_ff_cfg_opts(const struct ff_cfg *old)
 
     /* interface, pin02, pin34, chgrst, motor-delay: Inform the floppy
      * subsystem.  */
-    if ((ff_cfg.interface != old->interface)
-        || (ff_cfg.pin02 != old->pin02)
-        || (ff_cfg.pin34 != old->pin34)
-        || (ff_cfg.motor_delay != old->motor_delay)
-        || (ff_cfg.chgrst != old->chgrst)) {
+    if ((new->interface != old->interface)
+        || (new->pin02 != old->pin02)
+        || (new->pin34 != old->pin34)
+        || (new->motor_delay != old->motor_delay)
+        || (new->chgrst != old->chgrst)) {
         floppy_set_fintf_mode();
         motor_chgrst_setup_exti();
     }
 
     /* max-cyl: Inform the floppy subsystem. */
-    if (ff_cfg.max_cyl != old->max_cyl)
+    if (new->max_cyl != old->max_cyl)
         floppy_set_max_cyl();
 
     /* ejected-on-startup: Set the ejected state appropriately. */
-    if (ff_cfg.ejected_on_startup)
+    if (new->ejected_on_startup)
         cfg.ejected = TRUE;
 
     /* oled-font, display-type: Reinitialise the display subsystem. */
-    if ((ff_cfg.oled_font != old->oled_font)
-        || (ff_cfg.oled_contrast != old->oled_contrast)
-        || (ff_cfg.display_type != old->display_type))
+    if ((new->oled_font != old->oled_font)
+        || (new->oled_contrast != old->oled_contrast)
+        || (new->display_type != old->display_type))
         system_reset(); /* hit it with a hammer */
 }
 
-static void cfg_init(void)
+/* Set from the main menu: the Flash configuration area is written to
+ * FLASH.DMP when a drive is next mounted. */
+static bool_t is_dump_flash_cfg_needed;
+
+/* Writes FLASH.DMP into the folder of FF.CFG, as Flash is before FF.CFG
+ * can change it, if the main menu asked for it. */
+static void dump_flash_cfg(void)
 {
-    struct ff_cfg old_ff_cfg = ff_cfg;
+    if (!is_dump_flash_cfg_needed)
+        return;
+    is_dump_flash_cfg_needed = FALSE;
+    F_open(&fs->file, "FLASH.DMP", FA_CREATE_ALWAYS|FA_WRITE);
+    F_write(&fs->file, flash_ff_cfg_area(), FLASH_PAGE_SIZE, NULL);
+    F_close(&fs->file);
+}
+
+static void noinline cfg_init(void)
+{
+    struct ff_cfg *old_ff_cfg, new_ff_cfg;
     struct hxcsdfe_cfg *hxc_cfg;
     unsigned int sofar;
     char *p;
@@ -1377,6 +1440,8 @@ static void cfg_init(void)
     fr = f_chdir("FF");
     cfg.cfg_cdir = fatfs.cdir;
 
+    dump_flash_cfg();
+
     memset(&cfg.imgcfg, 0, sizeof(cfg.imgcfg));
     fr = F_try_open(&fs->file, "IMG.CFG", FA_READ);
     if (!fr) {
@@ -1384,8 +1449,15 @@ static void cfg_init(void)
         F_close(&fs->file);
     }
 
-    read_ff_cfg();
-    process_ff_cfg_opts(&old_ff_cfg);
+    if (read_ff_cfg(&new_ff_cfg)) {
+        flash_ff_cfg_update(&new_ff_cfg, fs->buf);
+        old_ff_cfg = (struct ff_cfg *)fs->buf;
+        *old_ff_cfg = ff_cfg;
+        IRQ_global_disable();
+        ff_cfg = new_ff_cfg;
+        IRQ_global_enable();
+        process_ff_cfg_opts(old_ff_cfg, &new_ff_cfg);
+    }
 
     switch (ff_cfg.nav_mode) {
     case NAVMODE_native:
@@ -1553,7 +1625,7 @@ out:
 
 clear_image_a:
     /* Error! Clear the IMAGE_A.CFG file. */
-    printk("IMAGE_A.CFG is bad: clearing it\n");
+    printk("Bad IMAGE_A.CFG: clearing\n");
     F_lseek(&fs->file, 0);
     lcd_write(0, 3, -1, "/");
     F_truncate(&fs->file);
@@ -1581,6 +1653,7 @@ static void native_get_slot_map(bool_t sorted_only)
         while (native_dir_next())
             cfg.max_slot_nr++;
         F_closedir(&fs->dp);
+        image_log_hidden();
     }
 
     /* Adjust max_slot_nr. Must be at least one 'slot'. */
@@ -1674,7 +1747,7 @@ static void native_update(uint8_t slot_mode)
     if (cfg.sorted) {
 
         struct native_dirent *ent = cfg.sorted[cfg.slot_nr-i];
-        snprintf(fs->fp.fname, sizeof(fs->fp.fname), ent->name);
+        snprintf(fs->fp.fname, sizeof(fs->fp.fname), "%s", ent->name);
         fs->file.obj.fs = &fatfs;
         fs->file.dir_sect = ent->dir_sect;
         fs->file.dir_ptr = fatfs.win + ent->dir_off;
@@ -1937,6 +2010,43 @@ indexed_mode:
         cfg.slot.type[i] = tolower(cfg.slot.type[i]);
 }
 
+/* Whether another image of the folder has the slot's name with another
+ * extension, so that the name alone does not tell them apart. Such images
+ * sort next to each other; in an unsorted folder every name counts as such,
+ * which costs no directory pass. */
+static bool_t slot_name_ambiguous(void)
+{
+    const struct native_dirent *ent, *nbr;
+    int first, i;
+
+    if (cfg.hxc_mode)
+        return FALSE;
+    if (!cfg.sorted)
+        return TRUE;
+
+    first = cfg.depth ? 1 : 0;
+    ent = cfg.sorted[cfg.slot_nr - first];
+    for (i = cfg.slot_nr - 1; i <= cfg.slot_nr + 1; i += 2) {
+        if ((i < first) || (i > cfg.max_slot_nr))
+            continue;
+        nbr = cfg.sorted[i - first];
+        if (!(nbr->attr & AM_DIR) && !native_base_cmp(ent, nbr))
+            return TRUE;
+    }
+    return FALSE;
+}
+
+/* Per show-filename-ext: the extension is shown always, or only when the name
+ * is ambiguous in the folder, or never. */
+static void update_slot_show_ext(void)
+{
+    cfg.slot_show_ext = !(cfg.slot.attributes & AM_DIR)
+        && (cfg.slot.type[0] != '\0')
+        && ((ff_cfg.show_filename_ext == SHOWEXT_yes)
+            || ((ff_cfg.show_filename_ext == SHOWEXT_auto)
+                && slot_name_ambiguous()));
+}
+
 /* Always updates cfg.slot info for current slot_nr. Additionally:
  * Native (Direct Navigation):
  *  READ_SLOT:  Update slot_map/max_slot_nr for current directory.
@@ -1956,6 +2066,7 @@ static void cfg_update(uint8_t slot_mode)
         hxc_cfg_update(slot_mode);
     else
         native_update(slot_mode);
+    update_slot_show_ext();
     if (!(cfg.slot.attributes & AM_DIR)
         && (ff_cfg.write_protect || volume_readonly()))
         cfg.slot.attributes |= AM_RDO;
@@ -2142,9 +2253,6 @@ static int run_floppy(void *_b)
         t_prev = t_now;
     }
 
-    if (display_type == DT_LED_7SEG)
-        display_state = LED_NORMAL;
-
     return 0;
 }
 
@@ -2239,6 +2347,17 @@ static uint8_t menu_wait_button(bool_t twobutton_eject, const char *led_msg)
     return twobutton_eject ? wait_twobutton_press(b) : b;
 }
 
+/* Error @fres as the display shows it into @msg of @size: its code, `E` for
+ * FlashFloppy's own and `F` for FatFS's, and on an LCD or OLED what it
+ * means. */
+static void error_text(char *msg, size_t size, FRESULT fres)
+{
+    snprintf(msg, size, "%c%02u %s", (fres >= FR_DISK_FULL) ? 'E' : 'F',
+             fres, fresult_hint(fres));
+    if (display_type == DT_LED_7SEG)
+        msg[3] = '\0';
+}
+
 static uint8_t noinline display_error(FRESULT fres, uint8_t b)
 {
     bool_t twobutton_eject =
@@ -2247,17 +2366,14 @@ static uint8_t noinline display_error(FRESULT fres, uint8_t b)
 
     display_mode = DM_menu;
 
+    error_text(msg, sizeof(msg), fres);
     switch (display_type) {
     case DT_LED_7SEG:
-        snprintf(msg, sizeof(msg), "%c%02u",
-                 (fres >= 30) ? 'E' : 'F', fres);
         led_7seg_write_string(msg);
         break;
     case DT_LCD_OLED:
-        snprintf(msg, sizeof(msg), "*%s*%02u*",
-                 (fres >= 30) ? "ERR" : "FAT", fres);
-        lcd_write(wp_column+1, 1, -1, "");
-        lcd_write((lcd_columns > 16) ? 10 : 8, 1, 0, msg);
+        /* The whole status row, the slot counter's place included. */
+        lcd_write(0, 1, -1, msg);
         lcd_on();
         break;
     }
@@ -2619,9 +2735,10 @@ static void folder_menu(void)
 
 static int floppy_main(void *unused)
 {
-    FRESULT fres;
-    uint8_t b;
+    FRESULT fres = FR_OK;
+    uint8_t b = 0;
     uint32_t i;
+    bool_t exited_empty_folder = FALSE;
 
     /* If any buttons are pressed when USB drive is mounted then we start 
      * in ejected state. */
@@ -2674,6 +2791,7 @@ static int floppy_main(void *unused)
             if (!strcmp(fs->fp.fname, "..")) {
                 if (cfg.depth == 0)
                     F_die(FR_BAD_IMAGECFG);
+                exited_empty_folder = (cfg.max_slot_nr == 0);
                 fatfs.cdir = cfg.cur_cdir = cfg.stack[--cfg.depth].cdir;
                 cfg.slot_nr = cfg.stack[cfg.depth].slot;
             } else {
@@ -2710,6 +2828,8 @@ static int floppy_main(void *unused)
             floppy_arena_teardown();
             speaker_notify_insert(cfg.slot_nr);
             fres = F_call_cancellable(run_floppy, &b);
+            if (display_type == DT_LED_7SEG)
+                display_state = LED_NORMAL;
             floppy_cancel();
             speaker_notify_eject();
             assert_volume_connected();
@@ -2781,6 +2901,13 @@ static int floppy_main(void *unused)
             wait_ms = (cfg.slot.attributes & AM_DIR) ?
                 ff_cfg.autoselect_folder_secs : ff_cfg.autoselect_file_secs;
             wait_ms *= 1000;
+            if (exited_empty_folder) {
+                /* Entering the folder just left again unasked, which holds
+                 * nothing to mount, would go in and out of it forever: wait
+                 * for a button instead. */
+                wait_ms = 0;
+                exited_empty_folder = FALSE;
+            }
             if (wait_ms && (display_type == DT_LCD_OLED)) {
                 /* Allow time for full name to scroll through. */
                 unsigned int scroll_ms = ff_cfg.nav_scroll_pause;
@@ -2944,6 +3071,7 @@ static void main_menu(void)
         "Factory Reset",
         "Update Firmware",
         "Configure FF OSD",
+        "Save FLASH.DMP",
         "Exit",
     };
 
@@ -3000,7 +3128,13 @@ static void main_menu(void)
             case 3: /* Configure FF OSD */
                 ff_osd_configure();
                 break;
-            case 4: /* Exit */
+            case 4: /* Save FLASH.DMP */
+                /* Written once a drive is mounted, which none is now. */
+                is_dump_flash_cfg_needed = TRUE;
+                lcd_write(0, 1, -1, "Insert USB drive");
+                delay_ms(1500);
+                goto out;
+            case 5: /* Exit */
                 goto out;
             }
         }
@@ -3118,11 +3252,16 @@ static void maybe_show_version(void)
     /* Iterate through the dotted sections of the version number. */
     for (p = fw_ver; p != NULL; p = np ? np+1 : NULL) {
         np = strchr(p, '.');
-        memset(msg, ' ', sizeof(msg));
-        len = min_t(int, np ? np - p : strnlen(p, sizeof(msg)), sizeof(msg));
-        memcpy(&msg[sizeof(msg) - len], p, len);
-        led_7seg_write_string(msg);
-        delay_ms(1000);
+        len = np ? np - p : strlen(p);
+        while (len) {
+            int l = min_t(int, len, led_7seg_nr_digits());
+            memset(msg, ' ', sizeof(msg));
+            memcpy(msg, p, l);
+            led_7seg_write_string(msg);
+            delay_ms(1000);
+            len -= l;
+            p += l;
+        }
     }
 
     banner();
@@ -3137,12 +3276,8 @@ static void handle_errors(FRESULT fres)
         printk("USB Power Fault detected!\n");
         snprintf(msg, sizeof(msg), "USB Power Fault");
     } else if (volume_connected() && (fres != FR_OK)) {
-        printk("**Error %u\n", fres);
-        snprintf(msg, sizeof(msg),
-                 (display_type == DT_LED_7SEG)
-                 ? ((fres >= 30) ? "E%02u" : "F%02u")
-                 : ((fres >= 30) ? "*ERROR* %02u" : "*FATFS* %02u"),
-                 fres);
+        printk("**Error %u %s\n", fres, fresult_hint(fres));
+        error_text(msg, sizeof(msg), fres);
     } else {
         /* No error. Do nothing. */
         return;

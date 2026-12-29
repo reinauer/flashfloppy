@@ -31,9 +31,9 @@ struct exception_frame {
 
 #define barrier() asm volatile ("" ::: "memory")
 #define cpu_sync() asm volatile("dsb; isb" ::: "memory")
-#define cpu_relax() asm volatile ("nop" ::: "memory")
+#define cpu_relax() asm volatile ("" ::: "memory")
 
-#define sv_call(imm) asm volatile ( "svc %0" : : "i" (imm) )
+#define sv_call(imm) asm volatile ( "svc %0" : : "i" (imm) : "memory" )
 
 #define read_special(reg) ({                        \
     uint32_t __x;                                   \
@@ -41,9 +41,9 @@ struct exception_frame {
     __x;                                            \
 })
 
-#define write_special(reg,val) ({                   \
-    uint32_t __x = (uint32_t)(val);                 \
-    asm volatile ("msr "#reg",%0" :: "r" (__x) :);  \
+#define write_special(reg,val) ({                           \
+    uint32_t __x = (uint32_t)(val);                         \
+    asm volatile ("msr "#reg",%0" :: "r" (__x) : "memory"); \
 })
 
 /* CONTROL[1] == 0 => running on Master Stack (Exception Handler mode). */
@@ -158,6 +158,54 @@ static always_inline unsigned long __cmpxchg(
 #define cmpxchg(ptr,o,n)                                \
     ((__typeof__(*(ptr)))__cmpxchg((ptr),               \
                                    (unsigned long)(o),  \
+                                   (unsigned long)(n),  \
+                                   sizeof(*(ptr))))
+
+extern void __bad_xchg(volatile void *ptr, int size);
+
+static always_inline unsigned long __xchg(
+    volatile void *ptr, unsigned long new, int size)
+{
+    unsigned long oldval, res;
+
+    switch (size) {
+    case 1:
+        do {
+            asm volatile("    ldrexb %1,[%2]      \n"
+                         "    strexb %0,%3,[%2]   \n"
+                         : "=&r" (res), "=&r" (oldval)
+                         : "r" (ptr), "r" (new)
+                         : "memory", "cc");
+        } while (res);
+        break;
+    case 2:
+        do {
+            asm volatile("    ldrexh %1,[%2]      \n"
+                         "    strexh %0,%3,[%2]   \n"
+                         : "=&r" (res), "=&r" (oldval)
+                         : "r" (ptr), "r" (new)
+                         : "memory", "cc");
+        } while (res);
+        break;
+    case 4:
+        do {
+            asm volatile("    ldrex  %1,[%2]      \n"
+                         "    strex %0,%3,[%2]    \n"
+                         : "=&r" (res), "=&r" (oldval)
+                         : "r" (ptr), "r" (new)
+                         : "memory", "cc");
+        } while (res);
+        break;
+    default:
+        __bad_xchg(ptr, size);
+        oldval = 0;
+    }
+
+    return oldval;
+}
+
+#define xchg(ptr,n)                                     \
+    ((__typeof__(*(ptr)))__xchg((ptr),                  \
                                    (unsigned long)(n),  \
                                    sizeof(*(ptr))))
 

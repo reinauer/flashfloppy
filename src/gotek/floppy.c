@@ -101,9 +101,30 @@ extern uint32_t gpio_out_active;
 /* GPIO register to either assert or deassert active output pins. */
 extern uint32_t gpiob_setreset;
 
+#if defined(__arm__)
+
+static uint32_t *get_bitband(void *ram_addr, unsigned int bit)
+{
+    uint32_t byte = (uint32_t)ram_addr - 0x20000000u;
+    return (uint32_t *)(0x22000000u + (byte * 32) + (bit * 4));
+}
+
 /* This bitband address is used to atomically update GPIO_OUT_DMA_RD_ACTIVE */
 static volatile uint32_t *p_dma_rd_active;
 #define dma_rd_set_active(x) (*p_dma_rd_active = (x))
+
+#else /* !__arm__ */
+
+/* No bitband: update the whole word atomically instead. */
+static void dma_rd_set_active(bool_t active)
+{
+    if (active)
+        __sync_fetch_and_or(&gpio_out_active, m(GPIO_OUT_DMA_RD_ACTIVE));
+    else
+        __sync_fetch_and_and(&gpio_out_active, ~m(GPIO_OUT_DMA_RD_ACTIVE));
+}
+
+#endif
 
 bool_t floppy_ribbon_is_reversed(void)
 {
@@ -124,15 +145,11 @@ bool_t floppy_ribbon_is_reversed(void)
     return FALSE;
 }
 
-static uint32_t *get_bitband(void *ram_addr, unsigned int bit)
-{
-    uint32_t byte = (uint32_t)ram_addr - 0x20000000u;
-    return (uint32_t *)(0x22000000u + (byte * 32) + (bit * 4));
-}
-
 static void board_floppy_init(void)
 {
+#if defined(__arm__)
     p_dma_rd_active = get_bitband(&gpio_out_active, GPIO_OUT_DMA_RD_ACTIVE);
+#endif
 
 #if MCU == MCU_stm32f105
 
@@ -219,28 +236,7 @@ static void board_floppy_init(void)
     exti->ftsr = 0xffff;
     exti->imr = m(pin_wgate) | m(pin_side) | m(pin_sel0);
 
-    gpiob_setreset = (uint32_t)&gpiob->bsrr;
-}
-
-/* Fast speculative entry point for SELA-changed IRQ. We assume SELA has 
- * changed to the opposite of what we observed on the previous interrupt. This
- * is always the case unless we missed an edge (fast transitions). 
- * Note that the entirety of the SELA handler is in SRAM (.data) -- not only 
- * is this faster to execute, but allows us to co-locate gpio_out_active for 
- * even faster access in the time-critical speculative entry point. */
-__attribute__((naked)) __attribute__((section(".ramfuncs"))) aligned(4)
-void IRQ_SELA_changed(void) {
-    asm (
-        ".global gpio_out_active, gpiob_setreset\n"
-        "    ldr  r0, [pc, #8]\n"  /* r0 = gpio_out_active */
-        "    ldr  r1, [pc, #12]\n" /* r1 = &gpiob->b[s]rr */
-        "    uxth r2, r0\n"        /* r2 = (uint16_t)gpio_out_active */
-        "    str  r2, [r1, #0]\n"  /* gpiob->b[s]rr = gpio_out_active */
-        "    b.n  _IRQ_SELA_changed\n" /* branch to the main ISR entry point */
-        "    nop\n"
-        "gpio_out_active: .word 0\n"
-        "gpiob_setreset:  .word 0\n" /* gpiob->b[s]rr */
-        );
+    gpiob_setreset = (uint32_t)(uintptr_t)&gpiob->bsrr;
 }
 
 static void Amiga_HD_ID(uint32_t _gpio_out_active, uint32_t _gpiob_setreset)
@@ -253,7 +249,7 @@ static void _IRQ_SELA_changed(uint32_t _gpio_out_active)
 static void Amiga_HD_ID(uint32_t _gpio_out_active, uint32_t _gpiob_setreset)
 {
     /* If deasserting the bus, toggle pin 34 for next time we take the bus. */
-    if ((uint8_t)_gpiob_setreset == (uint8_t)(uint32_t)&gpiob->bsrr)
+    if ((uint8_t)_gpiob_setreset == (uint8_t)(uintptr_t)&gpiob->bsrr)
         gpio_out_active ^= m(pin_34);
 
     /* Continue to the main SELA-changed IRQ entry point. */
@@ -278,7 +274,7 @@ static void _IRQ_SELA_changed(uint32_t _gpio_out_active)
         if (_gpio_out_active & m(GPIO_OUT_DMA_RD_ACTIVE))
             change_pin_mode(gpio_data, pin_rdata, AFO_bus);
         /* Speculate that, on next interrupt, SELA is deasserted. */
-        *(uint8_t *)&gpiob_setreset = (uint8_t)(uint32_t)&gpiob->bsrr;
+        *(uint8_t *)&gpiob_setreset = (uint8_t)(uintptr_t)&gpiob->bsrr;
     } else {
         /* SELA is deasserted (this drive is not selected).
          * Relinquish the bus by disabling all our asserted outputs. */
@@ -287,8 +283,31 @@ static void _IRQ_SELA_changed(uint32_t _gpio_out_active)
         /* Set pin_rdata as quiescent (GPO_bus). */
         change_pin_mode(gpio_data, pin_rdata, GPO_bus);
         /* Speculate that, on next interrupt, SELA is asserted. */
-        *(uint8_t *)&gpiob_setreset = (uint8_t)(uint32_t)&gpiob->brr;
+        *(uint8_t *)&gpiob_setreset = (uint8_t)(uintptr_t)&gpiob->brr;
     }
+}
+
+#if defined(__arm__)
+
+/* Fast speculative entry point for SELA-changed IRQ. We assume SELA has
+ * changed to the opposite of what we observed on the previous interrupt. This
+ * is always the case unless we missed an edge (fast transitions).
+ * Note that the entirety of the SELA handler is in SRAM (.data) -- not only
+ * is this faster to execute, but allows us to co-locate gpio_out_active for
+ * even faster access in the time-critical speculative entry point. */
+__attribute__((naked)) __attribute__((section(".ramfuncs"))) aligned(4)
+void IRQ_SELA_changed(void) {
+    asm (
+        ".global gpio_out_active, gpiob_setreset\n"
+        "    ldr  r0, [pc, #8]\n"  /* r0 = gpio_out_active */
+        "    ldr  r1, [pc, #12]\n" /* r1 = &gpiob->b[s]rr */
+        "    uxth r2, r0\n"        /* r2 = (uint16_t)gpio_out_active */
+        "    str  r2, [r1, #0]\n"  /* gpiob->b[s]rr = gpio_out_active */
+        "    b.n  _IRQ_SELA_changed\n" /* branch to the main ISR entry point */
+        "    nop\n"
+        "gpio_out_active: .word 0\n"
+        "gpiob_setreset:  .word 0\n" /* gpiob->b[s]rr */
+        );
 }
 
 /* Update the SELA handler. Used for switching in the Amiga HD-ID "magic". 
@@ -307,7 +326,7 @@ static void update_SELA_irq(bool_t amiga_hd_id)
 
     /* Create a new tail-call instruction for the entry stub. */
     opcode = handler - (entry + OFF*2 + 4);
-    opcode = 0xe000 | (opcode >> 1);
+    opcode = 0xe000 | ((opcode >> 1) & 0x7ff);
 
     /* If the tail-call instruction has changed, modify the entry stub. */
     if (unlikely(((uint16_t *)entry)[OFF] != opcode)) {
@@ -316,6 +335,28 @@ static void update_SELA_irq(bool_t amiga_hd_id)
     }
 #undef OFF
 }
+
+#else /* !__arm__ */
+
+/* Simple entry point with no speculation and no self-modifying tail call.
+ * Instead the main entry point is chosen via a boolean flag. */
+uint32_t gpio_out_active, gpiob_setreset;
+static bool_t sela_amiga_hd_id;
+void IRQ_SELA_changed(void)
+{
+    if (sela_amiga_hd_id)
+        Amiga_HD_ID(gpio_out_active, gpiob_setreset);
+    else
+        _IRQ_SELA_changed(gpio_out_active);
+}
+
+/* Update the boolean flag checked by IRQ_SELA_changed. */
+static void update_SELA_irq(bool_t amiga_hd_id)
+{
+    sela_amiga_hd_id = amiga_hd_id;
+}
+
+#endif
 
 #if TARGET == TARGET_apple2
 
@@ -492,6 +533,9 @@ static void IRQ_WGATE(void)
     }
 }
 
+/* A rotary edge seen at WGATE's priority, for IRQ_MOTOR_CHGRST_rotary(). */
+static bool_t rotary_changed;
+
 static void IRQ_WGATE_rotary(void)
 {
     uint32_t rot_mask = board_rotary_exti_mask, pr = exti->pr;
@@ -502,8 +546,13 @@ static void IRQ_WGATE_rotary(void)
     if (pr & m(pin_wgate))
         IRQ_WGATE();
 
-    if (pr & rot_mask)
-        IRQ_rotary();
+    /* The button timer decodes the rotary encoder too. Defer decode to the
+     * MOTOR/CHGRST IRQ, which runs at timer priority, to avoid races. */
+    if (pr & rot_mask) {
+        rotary_changed = TRUE;
+        barrier(); /* set the flag /then/ pend the irq */
+        IRQx_set_pending(MOTOR_CHGRST_IRQ);
+    }
 }
 
 static void IRQ_MOTOR(struct drive *drv)
@@ -559,10 +608,11 @@ static void IRQ_wdata_capture(void)
 static void IRQ_MOTOR_CHGRST_rotary(void)
 {
     struct drive *drv = &drive;
-    bool_t changed = drv->motor.changed;
+    bool_t changed = drv->motor.changed, rot_changed;
     uint32_t rot_mask = board_rotary_exti_mask, pr = exti->pr;
 
     drv->motor.changed = FALSE;
+    rot_changed = xchg(&rotary_changed, FALSE);
 
     /* Latch and clear PR[15:10] */
     exti->pr = pr & 0xfc00;
@@ -575,7 +625,7 @@ static void IRQ_MOTOR_CHGRST_rotary(void)
         || changed)
         IRQ_CHGRST(drv);
 
-    if (pr & rot_mask)
+    if ((pr & rot_mask) || rot_changed)
         IRQ_rotary();
 }
 

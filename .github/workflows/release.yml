@@ -7,10 +7,10 @@ name: Release
 
 jobs:
   build:
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-26.04
     steps:
 
-    - uses: actions/checkout@v4
+    - uses: actions/checkout@v6
 
     - name: Set environment variables
       id: vars
@@ -20,7 +20,7 @@ jobs:
     - name: Dependency packages (apt)
       run: |
         sudo apt update
-        sudo apt -y install git gcc-arm-none-eabi python3-pip srecord stm32flash zip unzip wget
+        sudo apt -y install git gcc-arm-none-eabi python3-pip srecord stm32flash zip unzip wget libncurses-dev
 
     - name: Dependency packages (pip)
       run: python3 -m pip install --user crcmod intelhex

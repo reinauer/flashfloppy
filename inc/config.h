@@ -9,18 +9,17 @@
  * See the file COPYING for more details, or visit <http://unlicense.org>.
  */
 
-struct opt {
-    const char *name;
-};
-
 struct opts {
     FIL *file;
-    const struct opt *opts;
+    /* The names, each ended by a NUL, the list by an empty one. */
+    const char *opts;
+    unsigned int nr;
     char *arg;
     int argmax;
 };
 
 int get_next_opt(struct opts *opts);
+unsigned int word_index(const char *s, const char *list);
 #define OPT_eof -1
 #define OPT_section -2
 
@@ -170,14 +169,22 @@ struct packed ff_cfg {
 #define NOTIFY_volume_mask 15
 #define NOTIFY_slotnr      (1<<4)
     uint8_t notify_volume;
+    uint16_t hfe_rpm;
+    uint8_t hfe_step;
+#define SHOWEXT_no   0
+#define SHOWEXT_yes  1
+#define SHOWEXT_auto 2
+    uint8_t show_filename_ext;
 };
 
 extern struct ff_cfg ff_cfg;
 extern const struct ff_cfg dfl_ff_cfg;
 
-void flash_ff_cfg_update(void *scratch);
+void flash_ff_cfg_update(const struct ff_cfg *new, void *scratch);
 void flash_ff_cfg_erase(void);
 void flash_ff_cfg_read(void);
+/* The Flash area that holds the configuration slots: FLASH_PAGE_SIZE bytes. */
+const void *flash_ff_cfg_area(void);
 
 /*
  * Local variables:

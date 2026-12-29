@@ -134,6 +134,21 @@ struct dsk_image {
     uint8_t rev;
 };
 
+struct apple2_image {
+    uint32_t trk_off;
+    uint16_t trk_pos;
+    uint16_t trk_len; /* bytes per track in the file */
+    bool_t nic; /* streamed by the sector, as .nic blocks */
+    bool_t dsk; /* sectors of 256 bytes, made into .nic blocks */
+    const uint8_t *file_sec; /* the file's sector for each physical one */
+    struct {
+        uint32_t start; /* stream bit where the write began */
+        uint16_t nr; /* nibbles decoded so far */
+        uint8_t acc, nbits; /* the nibble being decoded */
+        bool_t lost; /* more nibbles than the staging buffer holds */
+    } write;
+};
+
 struct directaccess {
     struct da_status_sector dass;
     int32_t decode_pos;
@@ -202,6 +217,7 @@ struct image {
         struct qd_image qd;
         struct img_image img;
         struct dsk_image dsk;
+        struct apple2_image a2;
         struct directaccess da;
     };
 
@@ -214,7 +230,6 @@ static inline struct write *get_write(struct image *im, uint16_t idx)
 }
 
 struct image_handler {
-    bool_t (*open)(struct image *im);
     FSIZE_t (*extend)(struct image *im);
     void (*setup_track)(
         struct image *im, uint16_t track, uint32_t *start_pos);
@@ -223,14 +238,27 @@ struct image_handler {
     bool_t (*write_track)(struct image *im);
 };
 
+/* Opens an image and returns the handler that serves it, or NULL. */
+typedef const struct image_handler *image_open_fn(struct image *im);
+
 /* List of supported image types. */
 extern const struct image_type {
-    char ext[8];
-    const struct image_handler *handler;
+    char ext[4]; /* NUL-ended if shorter */
+    image_open_fn *open;
 } image_type[];
+
+/* Whether @ext, NUL-ended, is the extension of image type @type. */
+bool_t image_type_is(const struct image_type *type, const char *ext);
 
 /* Is given file valid to open as an image? */
 bool_t image_valid(FILINFO *fp);
+#if TARGET == TARGET_apple2
+/* Logs and clears the count of the files image_valid() refused by size, at
+ * the end of a folder scan. */
+void image_log_hidden(void);
+#else
+#define image_log_hidden() ((void)0)
+#endif
 
 /* Open specified image file on mass storage device. */
 void image_open(struct image *im, struct slot *slot, DWORD *cltbl);

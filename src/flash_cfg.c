@@ -44,7 +44,7 @@ static void erase_slot(union cfg_slot *slot)
     uint16_t zero = 0;
     fpec_init();
     fpec_write(&zero, 2, (uint32_t)&slot->words[SLOTW_DEAD]);
-    printk("Config: Erased Slot %u\n", slot - SLOT_BASE);
+    printk("CFG: Erased Slot %u\n", slot - SLOT_BASE);
 }
 
 /* Find first blank or valid config slot in Flash memory.
@@ -70,13 +70,13 @@ static union cfg_slot *cfg_slot_find(void)
     return NULL;
 }
 
-void flash_ff_cfg_update(void *scratch)
+void flash_ff_cfg_update(const struct ff_cfg *new, void *scratch)
 {
     union cfg_slot *new_slot = scratch, *slot = cfg_slot_find();
     uint16_t crc;
 
     /* Nothing to do if Flashed configuration is valid and up to date. */
-    if (slot_is_valid(slot) && !memcmp(&slot->ff_cfg, &ff_cfg, sizeof(ff_cfg)))
+    if (slot_is_valid(slot) && !memcmp(&slot->ff_cfg, new, sizeof(*new)))
         return;
 
     fpec_init();
@@ -94,18 +94,18 @@ void flash_ff_cfg_update(void *scratch)
         if (flash_page_size < FLASH_PAGE_SIZE)
             fpec_page_erase((uint32_t)SLOT_BASE + flash_page_size);
         slot = SLOT_BASE;
-        printk("Config: Erased Whole Page\n");
+        printk("CFG: Erased Page\n");
     }
 
     memset(new_slot, 0, sizeof(*new_slot));
-    memcpy(&new_slot->ff_cfg, &ff_cfg, sizeof(ff_cfg));
+    memcpy(&new_slot->ff_cfg, new, sizeof(*new));
     new_slot->words[SLOTW_DEAD] = 0xffff;
     crc = htobe16(crc16_ccitt(new_slot, sizeof(*new_slot)-2, 0xffff));
     /* Write up to but excluding SLOTW_DEAD. */
     fpec_write(new_slot, sizeof(*new_slot)-4, (uint32_t)slot);
     /* Write SLOTW_CRC. */
     fpec_write(&crc, 2, (uint32_t)&slot->words[SLOTW_CRC]);
-    printk("Config: Written to Flash Slot %u\n", slot - SLOT_BASE);
+    printk("CFG: Written to Slot %u\n", slot - SLOT_BASE);
 }
 
 void flash_ff_cfg_erase(void)
@@ -123,10 +123,10 @@ void flash_ff_cfg_read(void)
     BUILD_BUG_ON(sizeof(*slot) != sizeof(slot->words));
 
     ff_cfg = dfl_ff_cfg;
-    printk("Config: ");
+    printk("CFG: ");
     if (found) {
         unsigned int sz = min_t(unsigned int, slot->ff_cfg.size, ff_cfg.size);
-        printk("Flash Slot %u (ver %u, size %u)\n",
+        printk("Slot %u v%u %u bytes\n",
                slot - SLOT_BASE, slot->ff_cfg.version, sz);
         /* Copy over all options that are present in Flash. */
         if (sz > offsetof(struct ff_cfg, interface))
@@ -135,6 +135,11 @@ void flash_ff_cfg_read(void)
     } else {
         printk("Factory Defaults\n");
     }
+}
+
+const void *flash_ff_cfg_area(void)
+{
+    return SLOT_BASE;
 }
 
 /*

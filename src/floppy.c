@@ -237,6 +237,10 @@ void floppy_set_fintf_mode(void)
     uint32_t old_active;
     uint8_t mode = ff_cfg.interface;
 
+    /* Default to JC if the interface type is unknown to this firmware. */
+    if (mode >= ARRAY_SIZE(fintfs))
+        mode = FINTF_JC;
+
     if (mode == FINTF_JC) {
         /* Jumper JC selects default floppy interface configuration:
          *   - No Jumper: Shugart
@@ -280,7 +284,7 @@ void floppy_set_fintf_mode(void)
     /* Default to Amiga-DD identity until HD image is mounted. */
     update_amiga_id(drv, FALSE);
 
-    printk("Interface: %s (pin2=%s%s, pin34=%s%s)\n",
+    printk("Intf %s: pin2=%s%s pin34=%s%s\n",
            fintf_name[mode],
            pin02_inverted ? "not-" : "", outp_name[pin02] ?: "?",
            pin34_inverted ? "not-" : "", outp_name[pin34] ?: "?");
@@ -373,7 +377,7 @@ static void floppy_sync_flux(void)
     int32_t ticks;
 
     /* No DMA should occur until the timer is enabled. */
-    ASSERT(dma_rd->cons == (ARRAY_SIZE(dma_rd->buf) - dma_rdata.cndtr));
+    ASSERT(dma_rd->cons == dma_ring_idx(dma_rdata.cndtr));
 
     nr_to_wrap = ARRAY_SIZE(dma_rd->buf) - dma_rd->prod;
     nr_to_cons = (dma_rd->cons - dma_rd->prod - 1) & buf_mask;
@@ -530,8 +534,7 @@ static bool_t dma_rd_handle(struct drive *drv)
     case DMA_stopping:
         dma_rd->state = DMA_inactive;
         /* Reinitialise the circular buffer to empty. */
-        dma_rd->cons = dma_rd->prod =
-            ARRAY_SIZE(dma_rd->buf) - dma_rdata.cndtr;
+        dma_rd->cons = dma_rd->prod = dma_ring_idx(dma_rdata.cndtr);
         /* Free-running index timer. */
         timer_cancel(&index.timer);
         timer_set(&index.timer, index.prev_time + drv->image->stk_per_rev);
@@ -545,9 +548,10 @@ void floppy_set_cyl(uint8_t unit, uint8_t cyl)
 {
     if (unit == 0) {
         struct drive *drv = &drive;
+        /* Set cylinder and TRK0 atomically. */
+        IRQ_global_disable();
         drv->cyl = cyl;
-        if (cyl == 0)
-            drive_change_output(drv, outp_trk0, TRUE);
+        drive_change_output(drv, outp_trk0, cyl==0); /* enables IRQs */
     }
 }
 

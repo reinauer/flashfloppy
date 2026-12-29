@@ -33,6 +33,8 @@ enum {
     ENC_Amiga_MFM,
     ENC_ISOIBM_FM,
     ENC_Emu_FM,
+    ENC_AppleII_GCR1 = 6,
+    ENC_AppleII_GCR2 = 7,
     ENC_Unknown = 0xff
 };
 
@@ -71,7 +73,9 @@ enum {
 
 static void hfe_seek_track(struct image *im, uint16_t track);
 
-static bool_t hfe_open(struct image *im)
+static const struct image_handler hfe_image_handler;
+
+const struct image_handler *hfe_open(struct image *im)
 {
     struct disk_header dhdr;
     uint16_t bitrate;
@@ -79,14 +83,14 @@ static bool_t hfe_open(struct image *im)
     F_read(&im->fp, &dhdr, sizeof(dhdr), NULL);
     if (!strncmp(dhdr.sig, "HXCHFEV3", sizeof(dhdr.sig))) {
         if (dhdr.formatrevision > 0)
-            return FALSE;
+            return NULL;
         im->hfe.is_v3 = TRUE;
     } else if (!strncmp(dhdr.sig, "HXCPICFE", sizeof(dhdr.sig))) {
         if (dhdr.formatrevision > 1)
-            return FALSE;
+            return NULL;
         im->hfe.is_v3 = FALSE;
     } else {
-        return FALSE;
+        return NULL;
     }
 
     /* Sanity-check the header fields. */
@@ -94,10 +98,11 @@ static bool_t hfe_open(struct image *im)
     if ((dhdr.nr_tracks == 0)
         || (dhdr.nr_sides < 1) || (dhdr.nr_sides > 2)
         || (bitrate == 0)) {
-        return FALSE;
+        return NULL;
     }
 
-    im->hfe.double_step = !dhdr.single_step;
+    im->hfe.double_step = (ff_cfg.hfe_step ? (ff_cfg.hfe_step == 2)
+                           : !dhdr.single_step);
     im->hfe.tlut_base = le16toh(dhdr.track_list_offset);
     im->nr_cyls = dhdr.nr_tracks;
     im->step = im->hfe.double_step ? 2 : 1;
@@ -115,7 +120,31 @@ static bool_t hfe_open(struct image *im)
     /* Get an initial value for ticks per revolution. */
     hfe_seek_track(im, 0);
 
-    return TRUE;
+#if TARGET == TARGET_apple2
+    /* An Apple2 host reads GCR and nothing else. An image whose header names
+     * another encoding is refused rather than served as noise. */
+    switch (dhdr.track_encoding) {
+    case ENC_Unknown:
+    case ENC_AppleII_GCR1:
+    case ENC_AppleII_GCR2:
+        break;
+    default:
+        printk("HFE unfit: non-GCR\n");
+        return NULL;
+    }
+#else
+    /* A Shugart host reads anything *but* Apple II GCR. */
+    switch (dhdr.track_encoding) {
+    case ENC_AppleII_GCR1:
+    case ENC_AppleII_GCR2:
+        printk("HFE unfit: GCR\n");
+        return NULL;
+    default:
+        break;
+    }
+#endif
+
+    return &hfe_image_handler;
 }
 
 static void hfe_seek_track(struct image *im, uint16_t track)
@@ -131,6 +160,11 @@ static void hfe_seek_track(struct image *im, uint16_t track)
     if (im->hfe.is_v3 && im->tracklen_ticks) {
         /* Opcodes in v3 make it difficult to predict the track's length. Keep
          * the previous track's value since this isn't the first seek. */
+    } else if (!im->hfe.is_v3 && ff_cfg.hfe_rpm) {
+        im->stk_per_rev = ((uint32_t)stk_ms(200) * 300) / ff_cfg.hfe_rpm;
+        im->ticks_per_cell = ((sampleclk_stk(im->stk_per_rev) * 16u)
+                              / im->tracklen_bc);
+        im->write_bc_ticks = im->ticks_per_cell / 16;
     } else {
         im->tracklen_ticks = im->tracklen_bc * im->ticks_per_cell;
         im->stk_per_rev = stk_sampleclk(im->tracklen_ticks / 16);
@@ -498,8 +532,7 @@ static bool_t hfe_write_track(struct image *im)
     return flush;
 }
 
-const struct image_handler hfe_image_handler = {
-    .open = hfe_open,
+static const struct image_handler hfe_image_handler = {
     .setup_track = hfe_setup_track,
     .read_track = hfe_read_track,
     .rdata_flux = hfe_rdata_flux,

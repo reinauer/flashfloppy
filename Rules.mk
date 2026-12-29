@@ -3,13 +3,11 @@ CC = $(TOOL_PREFIX)gcc
 OBJCOPY = $(TOOL_PREFIX)objcopy
 LD = $(TOOL_PREFIX)ld
 
-PYTHON = python3
-
 ifneq ($(VERBOSE),1)
 TOOL_PREFIX := @$(TOOL_PREFIX)
 endif
 
-FLAGS  = -g -Os -nostdlib -std=gnu99 -iquote $(ROOT)/inc
+FLAGS := -g -Os -nostdlib -std=gnu99 -iquote $(ROOT)/inc
 FLAGS += -Wall -Werror -Wno-format -Wdeclaration-after-statement
 FLAGS += -Wstrict-prototypes -Wredundant-decls -Wnested-externs
 FLAGS += -fno-common -fno-exceptions -fno-strict-aliasing
@@ -26,6 +24,9 @@ FLAGS += -mcpu=cortex-m3
 # PA10 is reassigned.
 ifeq ($(target),apple2-bootloader)
 override target=bootloader
+FLAGS += -DAPPLE2_BOOTLOADER=1
+else ifeq ($(target),apple2-bl_update)
+override target=bl_update
 FLAGS += -DAPPLE2_BOOTLOADER=1
 endif
 
@@ -50,16 +51,19 @@ $(level) := y
 
 FLAGS += $(MCU_FLAG) $(TARGET_FLAG) $(LEVEL_FLAG)
 
-FLAGS += -MMD -MF .$(@F).d
-DEPS = .*.d
+FLAGS += -MMD -MP
+DEPS = *.d
 
 FLAGS += $(FLAGS-y)
 
-CFLAGS += $(CFLAGS-y) $(FLAGS) -include decls.h
-AFLAGS += $(AFLAGS-y) $(FLAGS) -include build_enums.h -D__ASSEMBLY__
-LDFLAGS += $(LDFLAGS-y) $(FLAGS) -Wl,--gc-sections
+CFLAGS := $(CFLAGS-y) $(FLAGS) $(EXTRA_CFLAGS) -include decls.h
+AFLAGS := $(AFLAGS-y) $(FLAGS) -include build_enums.h -D__ASSEMBLY__
+LDFLAGS := $(LDFLAGS-y) $(FLAGS) -Wl,--gc-sections
 
-SRCDIR := $(shell $(PYTHON) $(ROOT)/scripts/srcdir.py $(CURDIR))
+# Reduce space wasted on alignment padding between sections.
+LDFLAGS += -Wl,--sort-section=alignment
+
+SRCDIR := $(shell $(PYTHON) $(ROOT)/scripts/srcdir.py $(CURDIR) $(ROOT))
 include $(SRCDIR)/Makefile
 
 SUBDIRS += $(SUBDIRS-y)
