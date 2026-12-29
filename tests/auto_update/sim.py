@@ -11,14 +11,14 @@ class Img:
         for y in ELFFile(open(p+'.elf','rb')).get_section_by_name('.symtab').iter_symbols():
             if y.name and y['st_shndx']!='SHN_UNDEF': s.sym.setdefault(y.name,y['st_value']&~1 if y['st_info']['type']=='STT_FUNC' else y['st_value'])
 I={(d,t):Img(d,t) for d in('stock','v1','v2') for t in('bootloader','shugart','bl_update')}
-NOP='stm32_init time_init console_init board_init console_crash_on_input flash_ff_cfg_read display_init speaker_init floppy_init usbh_msc_init usbh_msc_buffer_set board_get_rotary set_rotary_exti timer_init timer_set banner floppy_ribbon_is_reversed fpec_init maybe_show_version check_buttons lcd_write lcd_sync lcd_clear lcd_backlight display_setting canary_init canary_check led_7seg_write_string led_7seg_display_setting floppy_cancel floppy_arena_teardown'.split()
+NOP='stm32_init time_init console_init board_init console_crash_on_input display_init speaker_init floppy_init usbh_msc_init usbh_msc_buffer_set board_get_rotary set_rotary_exti timer_init timer_set banner floppy_ribbon_is_reversed fpec_init maybe_show_version check_buttons lcd_write lcd_sync lcd_clear lcd_backlight display_setting canary_init canary_check led_7seg_write_string led_7seg_display_setting floppy_cancel floppy_arena_teardown'.split()
 class PowerCut(Exception): pass
 class Dev:
     def __init__(s,boot,main,files,**k):
         s.flash=bytearray(b'\xff'*0x20000); s.put(FB,I[boot,'bootloader'].bin)
         if main: s.put(MAIN,I[main].bin)
         s.files=files; s.fs_ready=k.get('fs_ready',1.0); s.user=k.get('user',False); s.held=k.get('held',False)
-        s.cut_at=k.get('cut_at'); s.rd_err=k.get('rd_err'); s.ops=0; s.log=[]; s.installs=0; s.on_reset=k.get('on_reset'); s.writes=0
+        s.cut_at=k.get('cut_at'); s.rd_err=k.get('rd_err'); s.ops=0; s.log=[]; s.installs=0; s.on_reset=k.get('on_reset'); s.usb_link=k.get('usb_link',True); s.writes=0
         s.ram=None
     def put(s,a,b): s.flash[a-FB:a-FB+len(b)]=b
     def image(s,a):
@@ -57,6 +57,7 @@ class Dev:
             s.ops+=1
             if s.cut_at is not None and s.ops==s.cut_at: s.cut_at=None; stop('POWER CUT'); return True
         def h(n):
+            if n=='usbh_msc_init' and 'ff_cfg' in y and not s.usb_link: u.mem_write(y['ff_cfg']+78,b'\0') # offset of usb_link
             if n in NOP: return ret(0)
             if n=='system_reset': s.log.append('reset'); return stop('reset')
             if n=='floppy_main': return stop('RUNNING '+im.name)

@@ -40,7 +40,7 @@ OBJS += main.o
 OBJS += cache.o
 OBJS += fs_hint.o
 
-OBJS-$(shugart) += floppy.o
+OBJS-$(shugart) += floppy.o usb_link.o
 OBJS-$(apple2) += floppy.o
 OBJS-$(quickdisk) += quickdisk.o
 
