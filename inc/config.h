@@ -170,6 +170,10 @@ struct packed ff_cfg {
 #define NOTIFY_volume_mask 15
 #define NOTIFY_slotnr      (1<<4)
     uint8_t notify_volume;
+    /* Used by later versions. Here so that the layout is the same. */
+    uint16_t _hfe_rpm;
+    uint8_t _hfe_step, _show_filename_ext;
+    bool_t usb_link;
 };
 
 extern struct ff_cfg ff_cfg;

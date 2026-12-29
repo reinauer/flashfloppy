@@ -1311,6 +1311,10 @@ static void read_ff_cfg(void)
             ff_cfg.extend_image = !strcmp(opts.arg, "yes");
             break;
 
+        case FFCFG_usb_link:
+            ff_cfg.usb_link = !strcmp(opts.arg, "yes");
+            break;
+
         }
     }
 
@@ -2111,6 +2115,9 @@ static void assert_volume_connected(void)
 {
     if (!volume_connected() || cfg.usb_power_fault)
         F_die(FR_DISK_ERR);
+#if TARGET == TARGET_shugart
+    link_update(cfg.ejected, 0);
+#endif
 }
 
 static int run_floppy(void *_b)
@@ -3143,6 +3150,9 @@ static void handle_errors(FRESULT fres)
                  ? ((fres >= 30) ? "E%02u" : "F%02u")
                  : ((fres >= 30) ? "*ERROR* %02u" : "*FATFS* %02u"),
                  fres);
+#if TARGET == TARGET_shugart
+        link_update(FALSE, fres);
+#endif
     } else {
         /* No error. Do nothing. */
         return;
@@ -3176,6 +3186,16 @@ static void handle_errors(FRESULT fres)
 /* Did the bootloader tell us that it supports auto update? It does not do so 
  * right after an auto update, so that we can never end up in an update loop. */
 static bool_t auto_update_ready;
+
+#if TARGET == TARGET_shugart
+static int check_link(void *unused)
+{
+    arena_init();
+    fs = arena_alloc(sizeof(*fs));
+    link_init(&fatfs, &fs->file);
+    return 0;
+}
+#endif
 
 /* Has an attached USB host device offered us a different firmware version? */
 static int check_auto_update(void *unused)
@@ -3280,8 +3300,11 @@ int main(void)
         }
         usbh_msc_buffer_set((void *)0xdeadbeef);
 
-        if (auto_update_ready)
+        if (auto_update_ready && ff_cfg.usb_link)
             F_call_cancellable(check_auto_update, NULL);
+#if TARGET == TARGET_shugart
+        F_call_cancellable(check_link, NULL);
+#endif
 
         fres = F_call_cancellable(floppy_main, NULL);
         osd_buttons_tx = 0;
