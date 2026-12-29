@@ -3308,6 +3308,38 @@ static void handle_errors(FRESULT fres)
         system_reset();
 }
 
+/* Did the bootloader tell us that it supports auto update? It does not do so 
+ * right after an auto update, so that we can never end up in an update loop. */
+static bool_t auto_update_ready;
+
+/* Has an attached USB host device offered us a different firmware version? */
+static int check_auto_update(void *unused)
+{
+    char ver[16];
+    UINT nr;
+
+    arena_init();
+    fs = arena_alloc(sizeof(*fs));
+
+    if (F_try_open(&fs->file, AUTO_UPDATE_FILE, FA_READ) != FR_OK)
+        return 0;
+    F_read(&fs->file, ver, sizeof(ver)-1, &nr);
+    F_close(&fs->file);
+
+    /* Strip trailing whitespace and line endings. */
+    while ((nr != 0) && (ver[nr-1] <= ' '))
+        nr--;
+    ver[nr] = '\0';
+
+    if ((nr != 0) && strcmp(ver, fw_ver)) {
+        printk("Auto update: %s -> %s\n", fw_ver, ver);
+        _reset_flag = RESET_FLAG_AUTO_UPDATE;
+        system_reset();
+    }
+
+    return 0;
+}
+
 int main(void)
 {
     static const char * const board_name[] = {
@@ -3322,6 +3354,9 @@ int main(void)
     if (&_sdat[0] != &_ldat[0])
         memcpy(_sdat, _ldat, _edat-_sdat);
     memset(_sbss, 0, _ebss-_sbss);
+
+    auto_update_ready = (_reset_flag == RESET_FLAG_AUTO_READY);
+    _reset_flag = 0;
 
     canary_init();
     stm32_init();
@@ -3379,6 +3414,9 @@ int main(void)
             usbh_msc_process();
         }
         usbh_msc_buffer_set((void *)0xdeadbeef);
+
+        if (auto_update_ready)
+            F_call_cancellable(check_auto_update, NULL);
 
         fres = F_call_cancellable(floppy_main, NULL);
         osd_buttons_tx = 0;
