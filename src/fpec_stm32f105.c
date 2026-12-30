@@ -9,37 +9,20 @@
  * See the file COPYING for more details, or visit <http://unlicense.org>.
  */
 
-/* The CPU stalls on any access to Flash while Flash is programmed (~50us) or 
- * erased (~20ms), and cannot take interrupts meanwhile. A host which selects
- * our drive in that time would not see our outputs. For example an Amiga could
- * read a wrong drive ID, and then not use the drive until it is reset. 
- * Hence we wait in SRAM, and respond to drive selects from there. */
-#define __ramfunc __attribute__((section(".ramfuncs"))) noinline
-
-#if (TARGET == TARGET_shugart) || (TARGET == TARGET_apple2)
-/* IRQ 6 = EXTI0 = drive select. Its handler is in SRAM. */
-void IRQ_6(void);
-static always_inline void fpec_poll(void)
-{
-    if (exti->pr & exti->imr & m(0)) {
-        IRQ_6();
-        IRQx_clear_pending(6);
-    }
-}
-#else
-#define fpec_poll() ((void)0)
-#endif
+#include "fpec_generic.c"
 
 static __ramfunc void fpec_wait_and_clear(void)
 {
     while (flash->sr & FLASH_SR_BSY)
-        fpec_poll();
+        continue;
     flash->sr = FLASH_SR_EOP | FLASH_SR_WRPRTERR | FLASH_SR_PGERR;
     flash->cr = 0;
 }
 
 void fpec_init(void)
 {
+    flash_busy_init();
+
     /* Erases and writes require the HSI oscillator. */
     rcc->cr |= RCC_CR_HSION;
     while (!(rcc->cr & RCC_CR_HSIRDY))
@@ -56,13 +39,14 @@ void fpec_init(void)
 
 __ramfunc void fpec_page_erase(uint32_t flash_address)
 {
-    uint32_t oldpri = IRQ_save(FLOPPY_IRQ_SEL_PRI);
+    uint32_t oldpri;
     fpec_wait_and_clear();
     flash->cr |= FLASH_CR_PER;
     flash->ar = flash_address;
+    oldpri = flash_busy_begin();
     flash->cr |= FLASH_CR_STRT;
     fpec_wait_and_clear();
-    IRQ_restore(oldpri);
+    flash_busy_end(oldpri);
 }
 
 __ramfunc void fpec_write(const void *data, unsigned int size, uint32_t flash_address)
@@ -74,12 +58,12 @@ __ramfunc void fpec_write(const void *data, unsigned int size, uint32_t flash_ad
 
     fpec_wait_and_clear();
     for (; size != 0; size -= 2) {
-        x = *_d++; /* may be in Flash */
-        oldpri = IRQ_save(FLOPPY_IRQ_SEL_PRI);
         flash->cr |= FLASH_CR_PG;
+        x = *_d++; /* may be in Flash */
+        oldpri = flash_busy_begin();
         *_f++ = x;
         fpec_wait_and_clear();
-        IRQ_restore(oldpri);
+        flash_busy_end(oldpri);
    }
 }
 
