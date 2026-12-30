@@ -18,7 +18,7 @@ class Dev:
         s.flash=bytearray(b'\xff'*0x20000); s.put(FB,I[boot,'bootloader'].bin)
         if main: s.put(MAIN,I[main].bin)
         s.files=files; s.fs_ready=k.get('fs_ready',1.0); s.user=k.get('user',False); s.held=k.get('held',False)
-        s.cut_at=k.get('cut_at'); s.rd_err=k.get('rd_err'); s.ops=0; s.log=[]; s.installs=0; s.on_reset=k.get('on_reset'); s.usb_link=k.get('usb_link',True); s.writes=0
+        s.cut_at=k.get('cut_at'); s.rd_err=k.get('rd_err'); s.ops=0; s.log=[]; s.installs=0; s.on_reset=k.get('on_reset'); s.usb_link=k.get('usb_link',True); s.writes=0; s.later=k.get('later',[])
         s.ram=None
     def put(s,a,b): s.flash[a-FB:a-FB+len(b)]=b
     def image(s,a):
@@ -60,7 +60,9 @@ class Dev:
             if n=='usbh_msc_init' and 'ff_cfg' in y and not s.usb_link: u.mem_write(y['ff_cfg']+78,b'\0') # offset of usb_link
             if n in NOP: return ret(0)
             if n=='system_reset': s.log.append('reset'); return stop('reset')
-            if n=='floppy_main': return stop('RUNNING '+im.name)
+            if n=='floppy_main':
+                if s.later: s.files=s.later.pop(0); return ret(0) # USB device connects again
+                return stop('RUNNING '+im.name)
             if n=='wait_buttons':
                 if s.user: return ret()
                 return stop('WAITING FOR BUTTONS')

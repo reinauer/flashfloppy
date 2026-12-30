@@ -3351,7 +3351,13 @@ static int check_auto_update(void *unused)
         nr--;
     ver[nr] = '\0';
 
-    if ((nr != 0) && strcmp(ver, fw_ver)) {
+    if (nr == 0)
+        return 0;
+
+    if (!strcmp(ver, fw_ver)) {
+        /* Any update has succeeded. So we may take another one, later. */
+        auto_update_ready = TRUE;
+    } else if (auto_update_ready) {
         printk("Auto update: %s -> %s\n", fw_ver, ver);
         _reset_flag = RESET_FLAG_AUTO_UPDATE;
         system_reset();
@@ -3452,7 +3458,7 @@ int main(void)
         }
         usbh_msc_buffer_set((void *)0xdeadbeef);
 
-        if (auto_update_ready && ff_cfg.usb_link)
+        if (ff_cfg.usb_link)
             F_call_cancellable(check_auto_update, NULL);
 #if TARGET == TARGET_shugart
         F_call_cancellable(check_link, NULL);

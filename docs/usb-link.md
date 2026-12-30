@@ -174,7 +174,8 @@ The device should not offer an update while the host uses the drive.
 
 * **There is only one attempt.** If the version is still a different one after
   the update, for example because the content of `AUTOUPDT.CFG` was wrong, then
-  FlashFloppy carries on without another try until the next power-on.
+  FlashFloppy carries on without another try until it is started again. After a
+  successful update it takes another one at any time.
 * **Loss of power during the update** leaves the bootloader, which is not
   touched, and no valid main firmware. The first word of the firmware is written
   last, so an incomplete one is never started. At the next power-on the
@@ -184,8 +185,11 @@ The device should not offer an update while the host uses the drive.
   erased, which then continues to be used.
 * The update with buttons works as before, also with these files present.
 
-This needs a bootloader that knows about `AUTOUPDT.CFG`. With an older one
-FlashFloppy never tries: it is told by the bootloader at each start.
+This needs a bootloader that knows about `AUTOUPDT.CFG`. An older one
+does not tell FlashFloppy at each start that it does, so that FlashFloppy does
+not try. (At most it restarts once, without any other effect.) The bootloader is
+part of the `.hex` and `.dfu` files, and of the `.upd` file in the folder
+`alt/bootloader` of a release.
 
 
 ## Differences between versions

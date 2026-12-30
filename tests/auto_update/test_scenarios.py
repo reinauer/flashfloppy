@@ -7,6 +7,9 @@ d=Dev('v1',A,{}); ck('no marker: normal start',d.power_on(),O,d,d.writes==0)
 d=Dev('v1',A,{'AUTOUPDT.CFG':b'3.44-ig1\n'}); ck('same version offered',d.power_on(),O,d,d.writes==0)
 d=Dev('v1',A,{'flashfloppy-3.44-ig2.upd':upd('v2')}); ck('.upd only, no marker',d.power_on(),O,d,d.writes==0)
 d=Dev('v1',A,OFFER); ck('hands-free update',d.power_on(),N,d); ck('  next power-on',d.power_on(),N,d)
+BACK={'AUTOUPDT.CFG':b'3.44-ig1','flashfloppy-3.44-ig1.upd':upd('v1')}
+d=Dev('v1',A,OFFER,later=[OFFER,BACK]); ck('second update without power-off',d.power_on(),O,d,d.log.count('PRG')==2)
+d=Dev('stock',A,{'AUTOUPDT.CFG':b'3.44-ig1'},later=[OFFER,OFFER]); ck('OLD bootloader, version matched before: no loop',d.power_on(),O,d,d.writes==0 and d.log.count('reset')<=3)
 d=Dev('v1',A,OFFER,usb_link=False); ck('usb-link = no: not updated',d.power_on(),O,d,d.writes==0)
 d=Dev('v1',A,{'AUTOUPDT.CFG':b'9.99','flashfloppy-3.44-ig2.upd':upd('v2')}); ck('marker never matches: no loop',d.power_on(),N,d,d.log.count('PRG')==1)
 bad=bytearray(upd('v2')); bad[40000]^=1
