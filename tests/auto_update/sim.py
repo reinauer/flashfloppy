@@ -11,7 +11,7 @@ class Img:
         for y in ELFFile(open(p+'.elf','rb')).get_section_by_name('.symtab').iter_symbols():
             if y.name and y['st_shndx']!='SHN_UNDEF': s.sym.setdefault(y.name,y['st_value']&~1 if y['st_info']['type']=='STT_FUNC' else y['st_value'])
 I={(d,t):Img(d,t) for d in('stock','v1','v2') for t in('bootloader','shugart','bl_update')}
-NOP='stm32_init time_init console_init board_init console_crash_on_input display_init speaker_init floppy_init usbh_msc_init usbh_msc_buffer_set board_get_rotary set_rotary_exti timer_init timer_set banner floppy_ribbon_is_reversed fpec_init maybe_show_version check_buttons lcd_write lcd_sync lcd_clear lcd_backlight display_setting canary_init canary_check led_7seg_write_string led_7seg_display_setting floppy_cancel floppy_arena_teardown'.split()
+NOP='stm32_init link_init get_reset_cause time_init console_init board_init console_crash_on_input display_init speaker_init floppy_init usbh_msc_init usbh_msc_buffer_set board_get_rotary set_rotary_exti timer_init timer_set banner floppy_ribbon_is_reversed fpec_init maybe_show_version check_buttons lcd_write lcd_sync lcd_clear lcd_backlight display_setting canary_init canary_check led_7seg_write_string led_7seg_display_setting floppy_cancel floppy_arena_teardown'.split()
 class PowerCut(Exception): pass
 class Dev:
     def __init__(s,boot,main,files,**k):

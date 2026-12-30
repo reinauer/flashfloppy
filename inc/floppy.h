@@ -317,7 +317,8 @@ struct track_info {
 void floppy_get_track(struct track_info *ti);
 
 /* usb_link.c: Report status to a USB device which emulates a drive. */
-void link_init(FATFS *fatfs, FIL *fp);
+void link_init(void);
+void link_mount(FATFS *fatfs, FIL *fp);
 void link_update(bool_t ejected, uint8_t error);
 
 void floppy_set_fintf_mode(void);

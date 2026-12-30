@@ -109,7 +109,8 @@ $(OUT)/ff_cfg_defaults.h: $(ROOT)/examples/FF.CFG $(ROOT)/scripts/mk_config.py
 	@mkdir -p $(dir $@)
 	$(Q)$(PYTHON) $(ROOT)/scripts/mk_config.py $< $@
 
-$(OUT)/fw/main.o $(OUT)/emu/stubs.o: $(OUT)/ff_cfg_defaults.h
+$(OUT)/fw/main.o $(OUT)/fw/usb_link.o $(OUT)/emu/stubs.o: \
+    $(OUT)/ff_cfg_defaults.h
 
 # The firmware's example FF.CFG, which documents every option, built in for
 # writing FF.CFG from the flash memory.

@@ -986,6 +986,12 @@ static char *next_item(char *p, char sep)
     return p;
 }
 
+const char ff_cfg_opts[] =
+#define x(n,o,v) #n "\0"
+#include "ff_cfg_defaults.h"
+#undef x
+    ;
+
 static bool_t read_ff_cfg(struct ff_cfg *new)
 {
     enum {
@@ -994,12 +1000,6 @@ static bool_t read_ff_cfg(struct ff_cfg *new)
 #undef x
         FFCFG_nr
     };
-
-    const static char ff_cfg_opts[] =
-#define x(n,o,v) #n "\0"
-#include "ff_cfg_defaults.h"
-#undef x
-        ;
 
     FRESULT fr;
     int option;
@@ -3327,7 +3327,7 @@ static int check_link(void *unused)
 {
     arena_init();
     fs = arena_alloc(sizeof(*fs));
-    link_init(&fatfs, &fs->file);
+    link_mount(&fatfs, &fs->file);
     return 0;
 }
 #endif
@@ -3412,6 +3412,9 @@ int main(void)
     flash_ff_cfg_read();
 
     floppy_init();
+#if TARGET == TARGET_shugart
+    link_init();
+#endif
 
     display_init();
 

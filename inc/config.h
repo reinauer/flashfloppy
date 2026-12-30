@@ -178,6 +178,10 @@ struct packed ff_cfg {
     bool_t usb_link;
 };
 
+/* Names of all options, in the order of ff_cfg_defaults.h: each ended by a 
+ * NUL, the list by an empty one. */
+extern const char ff_cfg_opts[];
+
 extern struct ff_cfg ff_cfg;
 extern const struct ff_cfg dfl_ff_cfg;
 

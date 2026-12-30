@@ -62,5 +62,5 @@ util.o: CFLAGS += -fno-tree-loop-distribute-patterns
 ff_cfg_defaults.h: $(ROOT)/examples/FF.CFG
 	$(PYTHON) $(ROOT)/scripts/mk_config.py $< $@
 
-main.o flash_cfg.o: ff_cfg_defaults.h
-main.o flash_cfg.o: CFLAGS += -iquote .
+main.o flash_cfg.o usb_link.o: ff_cfg_defaults.h
+main.o flash_cfg.o usb_link.o: CFLAGS += -iquote .
