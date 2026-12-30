@@ -1,8 +1,22 @@
-# One-time install from stock, using the knob once; the host swaps the offered file.
-from sim import *
-def host(d):
-    if d.image(FB) and d.image(FB).name=='v1/bootloader': d.files={'AUTOUPDT.CFG':b'3.44-ig1','flashfloppy-3.44-ig1.upd':upd('v1')}; d.held=False; d.user=False
-    elif d.image(MAIN) and d.image(MAIN).kind=='bl_update': d.held=False
-d=Dev('stock',('stock','shugart'),{'flashfloppy-bootloader-3.44-ig1.upd':upd('v1','bl_update')},held=True,user=True,on_reset=host)
-r=d.power_on(); print(r,d.image(FB).name,' '.join(d.log)); assert r==O and d.image(FB).name=='v1/bootloader'
-d.files=OFFER; d.on_reset=None; r=d.power_on(); print(r); assert r==N
+"""From a release without auto update: with buttons once, never again."""
+
+from sim import FLASH, Gotek, MAIN, offer, update_file
+
+
+def next_files(g):
+    if g.installed(FLASH).name == 'v1/bootloader':
+        g.files = offer('v1')
+        g.held = g.presses = False
+    elif g.installed(MAIN) and g.installed(MAIN).target == 'bl_update':
+        g.held = False
+
+
+g = Gotek('stock', ('stock', 'shugart'),
+          {'flashfloppy-bootloader-v1.upd': update_file('v1', 'bl_update')},
+          held=True, presses=True, on_reset=next_files)
+assert g.power_on() == 'RUNNING v1/shugart'
+assert g.installed(FLASH).name == 'v1/bootloader'
+
+g.files, g.on_reset = offer('v2'), None
+assert g.power_on() == 'RUNNING v2/shugart'
+print('ok')

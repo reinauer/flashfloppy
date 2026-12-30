@@ -3274,6 +3274,16 @@ static void maybe_show_version(void)
     banner();
 }
 
+uint8_t reset_cause;
+
+static void get_reset_cause(void)
+{
+    uint32_t csr = rcc->csr;
+    reset_cause = (csr & RCC_CSR_PORRSTF) ? RESET_power
+        : (csr & RCC_CSR_SFTRSTF) ? RESET_software : RESET_other;
+    rcc->csr = csr | RCC_CSR_RMVF; /* clear for next time */
+}
+
 static void handle_errors(FRESULT fres)
 {
     char msg[17];
@@ -3366,16 +3376,6 @@ static int check_auto_update(void *unused)
     return 0;
 }
 
-uint8_t reset_cause;
-
-static void get_reset_cause(void)
-{
-    uint32_t csr = rcc->csr;
-    reset_cause = (csr & RCC_CSR_PORRSTF) ? RESET_power
-        : (csr & RCC_CSR_SFTRSTF) ? RESET_software : RESET_other;
-    rcc->csr = csr | RCC_CSR_RMVF; /* clear for next time */
-}
-
 int main(void)
 {
     static const char * const board_name[] = {
@@ -3401,7 +3401,7 @@ int main(void)
     board_init();
     console_crash_on_input();
     get_reset_cause();
-    /* 5v settle. Already done if we reset ourselves: Be quick then, as we do 
+    /* 5v settle. Already done if we reset ourselves: Be quick then, as we do
      * not answer the host in the meantime. */
     if (reset_cause != RESET_software)
         delay_ms(200);

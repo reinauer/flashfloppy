@@ -1,18 +1,37 @@
-# Cut power at every flash operation of a hands-free update; then power on again.
-from sim import *
+"""Cut power in every Flash operation of an update, then power on again."""
+
 import collections
+import copy
+import sys
 from multiprocessing import Pool
-def one(a):
-    boot,cut=a
-    d=Dev(boot,A,OFFER,cut_at=cut); r1=d.power_on()
-    v=d.flash[MAIN-FB:MAIN-FB+4]!=b'\xff'*4
-    if r1!='POWER CUT': return cut,r1,None
-    # with the host present, and with nothing plugged in
-    import copy; e=copy.copy(d); e.flash=bytearray(d.flash); e.files={}; e.fs_ready=None
-    return cut,d.power_on(),e.power_on()
-if __name__=='__main__':
-    n=Dev('v1',A,OFFER); n.power_on(); print('flash operations in one update:',n.ops)
-    with Pool(8) as p: rs=p.map(one,[('v1',i) for i in range(1,n.ops+2)],chunksize=4)
-    print(collections.Counter((b,c) for a,b,c in rs))
-    bad=[r for r in rs if r[1]!=N or r[2] not in (None,'WAITING FOR USB')]
-    print('bad:',bad[:5]); sys.exit(bool(bad))
+
+from sim import Gotek, offer
+
+V1 = ('v1', 'shugart')
+
+
+def cut_power(at):
+    g = Gotek('v1', V1, offer('v2'), cut_at=at)
+    result = g.power_on()
+    if result != 'POWER CUT':
+        return result, None
+    # With the update still on offer, and with nothing plugged in
+    unplugged = copy.copy(g)
+    unplugged.flash = bytearray(g.flash)
+    unplugged.files, unplugged.drive_ready = {}, None
+    return g.power_on(), unplugged.power_on()
+
+
+if __name__ == '__main__':
+    g = Gotek('v1', V1, offer('v2'))
+    g.power_on()
+    print('Flash operations in one update:', g.flash_ops)
+    with Pool() as pool:
+        # The last one is after the update: no power cut
+        results = pool.map(cut_power, range(1, g.flash_ops + 2))
+    for (offered, unplugged), n in collections.Counter(results).items():
+        print(f'{n} x {offered}, unplugged: {unplugged}')
+    sys.exit(any(offered != 'RUNNING v2/shugart' or
+                 unplugged != 'WAITING FOR USB'
+                 for offered, unplugged in results[:-1]) or
+             results[-1] != ('RUNNING v2/shugart', None))

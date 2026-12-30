@@ -19,8 +19,8 @@ build() { # <folder> <commit> <version>
     done
 }
 build stock v3.44 3.44 & a=$!
-build v1 HEAD 3.44-ig1 & b=$!
-build v2 HEAD 3.44-ig2 & c=$!
+build v1 HEAD v1 & b=$!
+build v2 HEAD v2 & c=$!
 wait $a; wait $b; wait $c
 cd "$here"; export PYTHONDONTWRITEBYTECODE=1
 python3 test_scenarios.py; python3 test_power_cut.py; python3 test_first_install.py
