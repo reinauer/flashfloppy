@@ -140,6 +140,10 @@ directly, separated by a newline character, and also ends with one.
 * FlashFloppy looks for requests four times a second, but not while the host
   selects the drive or while a write is not finished. Hence a request may take
   long if the host is busy.
+* Between two tracks the host does not use the drive for a moment, and an
+  Amiga goes on writing for some seconds after a program has finished, with
+  pauses of up to 1.7 seconds. The user's file is broken if the image is ejected
+  then. So a device should not request it before 3 seconds without writes.
 * The status tells the number as `request`, and the effect as `ejected`. The
   former may come one report earlier.
 * A status without `request` is from a version which does not know requests.
